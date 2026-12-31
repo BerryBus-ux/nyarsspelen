@@ -1,11 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import Talk from "@/components/Talk";
 import { DATING, LEVELS, MOORD, QUESTIONS, type Level } from "@/lib/cards";
 import { cardKey, db, isDuplicate, isMissingTable, T, TABLE, type Drawn, type Player, type Point, type SjoelRow } from "@/lib/db";
 
 type Game = "dating" | "moord";
-type View = "home" | Game | "rules" | "questions" | "score" | "invite" | "watch";
+type View = "home" | Game | "rules" | "questions" | "score" | "invite" | "watch" | "sjoelen" | "mine" | "final" | "talk";
 /** off = Supabase är inte inkopplat, nosql = SQL-filen är inte körd, error = ingen kontakt just nu */
 type Share = "off" | "checking" | "ok" | "nosql" | "error";
 type Sjoeler = { name: string; score: number };
@@ -14,6 +15,8 @@ type Used = Record<string, number[]>;
 const TEAMS = [1, 2, 3, 4];
 const STORE = "nyarsspelen-v1";
 const SITE = "nyarsspelen-khaki.vercel.app";
+/** Hur länge ett draget kort räknas som "pågående" på tittarsidan och under Mitt kort. */
+const FRESH = 30 * 60 * 1000;
 
 const LEVEL_STYLE: Record<Level, { bg: string; text: string; soft: string; ink: string }> = {
   latt: { bg: "bg-latt", text: "text-white", soft: "bg-[#cfe8df]", ink: "text-[#17604f]" },
@@ -60,18 +63,22 @@ export default function Page() {
   const [points, setPoints] = useState<Point[]>([]);
   const [sjoelRows, setSjoelRows] = useState<SjoelRow[]>([]);
   const [who, setWho] = useState<string | null>(null);
+  /** Vem som håller i den här telefonen (sparas i telefonen). */
+  const [me, setMe] = useState<string | null>(null);
+  const [cards, setCards] = useState<Drawn[]>([]);
   const [cardWho, setCardWho] = useState<string | null>(null);
 
   /** Hämtar lag, spelare, poäng och Sjoelen-resultat som alla telefoner delar. */
   const refresh = useCallback(async () => {
     if (!db) return;
-    const [l, sp, po, sj] = await Promise.all([
+    const [l, sp, po, sj, ca] = await Promise.all([
       db.from(T.lag).select("lag,namn"),
       db.from(T.spelare).select("id,lag,namn,joker").order("id"),
       db.from(T.poang).select("id,lag,poang,spel,notering,kalla").order("id"),
       db.from(T.sjoelen).select("id,namn,lag,poang").order("id"),
+      db.from(TABLE).select("spel,niva,kort,lag,skapad,spelare").order("skapad", { ascending: false }).limit(60),
     ]);
-    const err = l.error ?? sp.error ?? po.error ?? sj.error;
+    const err = l.error ?? sp.error ?? po.error ?? sj.error ?? ca.error;
     if (err) {
       if (isMissingTable(err)) setV2(false);
       return;
@@ -80,6 +87,7 @@ export default function Page() {
     setPlayers((sp.data ?? []) as Player[]);
     setPoints((po.data ?? []) as Point[]);
     setSjoelRows((sj.data ?? []) as SjoelRow[]);
+    setCards((ca.data ?? []) as Drawn[]);
     setV2(true);
   }, []);
 
@@ -115,9 +123,10 @@ export default function Page() {
     try {
       const raw = localStorage.getItem(STORE);
       if (raw) {
-        const s = JSON.parse(raw) as { team?: number; used?: Used; scores?: number[]; sjoelen?: Sjoeler[] };
+        const s = JSON.parse(raw) as { team?: number; me?: string; used?: Used; scores?: number[]; sjoelen?: Sjoeler[] };
         if (s.team && TEAMS.includes(s.team)) setTeam(s.team);
         if (s.used) setUsed(s.used);
+        if (typeof s.me === "string" && s.me) setMe(s.me);
         if (Array.isArray(s.scores) && s.scores.length === TEAMS.length) setScores(s.scores);
         if (Array.isArray(s.sjoelen)) setSjoelen(s.sjoelen);
       }
@@ -130,26 +139,48 @@ export default function Page() {
   useEffect(() => {
     if (!ready) return;
     try {
-      localStorage.setItem(STORE, JSON.stringify({ team, used, scores, sjoelen }));
+      localStorage.setItem(STORE, JSON.stringify({ team, me, used, scores, sjoelen }));
     } catch {
       /* går inte att spara – appen fungerar ändå tills sidan laddas om */
     }
-  }, [ready, team, used, scores, sjoelen]);
+  }, [ready, team, me, used, scores, sjoelen]);
 
-  function go(v: View) {
+  /** Byter skärm. Varje steg läggs i webbläsarens historik, så telefonens bakåtknapp går ett steg bakåt. */
+  function apply(v: View, l: Level | null) {
     setView(v);
-    setLevel(null);
+    setLevel(l);
     setCard(null);
     setShown(false);
+    setWho(null);
+    setCardWho(null);
     window.scrollTo(0, 0);
-    if (v === "dating" || v === "moord") {
-      setTaken([]);
-      void loadTaken(v);
-    }
+    if (v === "dating" || v === "moord") void loadTaken(v);
+  }
+  const applyRef = useRef(apply);
+  useEffect(() => {
+    applyRef.current = apply;
+  });
+
+  useEffect(() => {
+    history.replaceState({ view: "home", level: null }, "");
+    const onPop = (e: PopStateEvent) => {
+      const st = e.state as { view?: View; level?: Level | null } | null;
+      applyRef.current(st?.view ?? "home", st?.level ?? null);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
+  function go(v: View) {
+    history.pushState({ view: v, level: null }, "");
+    apply(v, null);
   }
 
   function pickTeam(t: number) {
-    if (t !== team) setUsed({});
+    if (t !== team) {
+      setUsed({});
+      setMe(null);
+    }
     setTeam(t);
   }
 
@@ -223,13 +254,29 @@ export default function Page() {
     setShown(false);
   }
 
-  function chooseLevel(l: Level | null) {
-    setWho(null);
-    setCardWho(null);
-    setLevel(l);
+  function chooseLevel(l: Level) {
+    history.pushState({ view, level: l }, "");
+    apply(view, l);
+  }
+
+  /** Lägger tillbaka det senast dragna kortet i högen, om någon drog fel. */
+  async function undoCard() {
+    if (!game || !level || card === null) return;
+    const c = card;
+    if (db && shared) {
+      await db.from(TABLE).delete().eq("spel", game).eq("niva", level).eq("kort", c);
+      await loadTaken(game);
+      void refresh();
+    }
+    setUsed((u) => ({ ...u, [key]: (u[key] ?? []).filter((i) => i !== c) }));
     setCard(null);
     setShown(false);
+    setCardWho(null);
   }
+
+  const full = shared && !!v2;
+  const myCards = full && me && team ? cards.filter((c) => c.lag === team && c.spelare === me && Date.now() - new Date(c.skapad).getTime() < FRESH) : [];
+  const total = (t: number) => points.filter((x) => x.lag === t).reduce((a, x) => a + x.poang, 0);
 
   if (!ready) return <main className="min-h-dvh" />;
 
@@ -237,7 +284,7 @@ export default function Page() {
     <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col px-5 pb-10 pt-[max(1.25rem,env(safe-area-inset-top))]">
       {view !== "home" && (
         <button
-          onClick={() => (game && level ? chooseLevel(null) : go("home"))}
+          onClick={() => history.back()}
           className="mb-4 self-start rounded-full bg-white/10 px-4 py-2 text-sm font-bold text-cream active:bg-white/20"
         >
           ← {game && level ? "Byt svårighetsgrad" : "Till start"}
@@ -253,7 +300,20 @@ export default function Page() {
             <h1 className="mt-2 font-display text-6xl leading-none text-gold [text-shadow:0_4px_0_#7a1736]">
               Nyårsspelen
             </h1>
+            {me && team && (
+              <p className="mt-3 text-sm font-bold text-cream/90">
+                Hej {me}! Du spelar i {teamNames[team] || `lag ${team}`}.{" "}
+                <button onClick={() => setMe(null)} className="underline">Inte du?</button>
+              </p>
+            )}
           </header>
+
+          {myCards.length > 0 && (
+            <button onClick={() => go("mine")} className="pop mb-4 rounded-3xl bg-gold p-4 text-left text-navy shadow-[0_5px_0_#7a1736]">
+              <span className="font-display text-2xl">★ Du har fått ett kort, {me}!</span>
+              <span className="block text-sm font-extrabold">Tryck för att se det – låt ingen annan titta.</span>
+            </button>
+          )}
 
           <section className="rounded-3xl border border-gold/40 bg-white/5 p-4">
             <h2 className="font-display text-xl text-gold">1. Vilket lag är ni?</h2>
@@ -278,7 +338,7 @@ export default function Page() {
           </section>
 
           {team && shared && v2 && (
-            <TeamPanel key={team} team={team} name={teamNames[team] ?? ""} members={players.filter((x) => x.lag === team)} refresh={refresh} />
+            <TeamPanel key={team} team={team} name={teamNames[team] ?? ""} members={players.filter((x) => x.lag === team)} me={me} setMe={setMe} refresh={refresh} />
           )}
           {shared && v2 === false && (
             <p className="mt-4 rounded-2xl bg-wine2 p-4 text-sm font-bold text-white">
@@ -316,8 +376,49 @@ export default function Page() {
                 <span className="font-display text-3xl text-wine">Het moordspel</span>
                 <span className="mt-1 block text-sm font-bold">Vem, var och med vad – som charad i kedja</span>
               </button>
+              <button
+                onClick={() => go("sjoelen")}
+                className="rounded-3xl bg-cream p-5 text-left text-ink shadow-[0_6px_0_#5b7bd6] active:translate-y-1 active:shadow-[0_2px_0_#5b7bd6]"
+              >
+                <span className="font-display text-3xl text-navy2">● Sjoelen</span>
+                <span className="mt-1 block text-sm font-bold">Skriv in ditt resultat och se topplistan</span>
+              </button>
+              <button
+                onClick={() => go("talk")}
+                className="rounded-3xl bg-cream p-5 text-left text-ink shadow-[0_6px_0_#2b9a80] active:translate-y-1 active:shadow-[0_2px_0_#2b9a80]"
+              >
+                <span className="font-display text-3xl text-wine">Samtalsspelet</span>
+                <span className="mt-1 block text-sm font-bold">Heta åsikter, Vem i rummet och fler – läs högt och skratta</span>
+              </button>
             </div>
           </section>
+
+          {full && (
+            <section className="mt-6">
+              <div className="flex items-baseline justify-between">
+                <h2 className="font-display text-xl text-gold">Ställningen just nu</h2>
+                <button onClick={() => go("score")} className="text-sm font-extrabold text-cream/80 underline">Hela poängtavlan</button>
+              </div>
+              <div className="mt-2 grid grid-cols-4 gap-2">
+                {TEAMS.map((t) => {
+                  const lead = total(t) > 0 && total(t) === Math.max(...TEAMS.map(total));
+                  return (
+                    <div key={t} className={`rounded-2xl px-1 py-2 text-center ${lead ? "bg-gold text-navy" : "bg-cream/10 text-cream"}`}>
+                      <p className="font-display text-3xl tabular-nums leading-none">{total(t)}</p>
+                      <p className="mt-1 truncate text-[0.65rem] font-extrabold">{teamNames[t] || `Lag ${t}`}</p>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="mt-4 rounded-3xl border border-gold/40 bg-white/5 p-4">
+                <div className="flex items-baseline justify-between">
+                  <h2 className="font-display text-xl text-gold">Sjoelen – topp 5</h2>
+                  <button onClick={() => go("sjoelen")} className="text-sm font-extrabold text-cream/80 underline">Öppna</button>
+                </div>
+                <SjoelBoard players={players} teamNames={teamNames} sjoelRows={sjoelRows} refresh={refresh} me={me} compact />
+              </div>
+            </section>
+          )}
 
           <button
             onClick={() => go("watch")}
@@ -395,6 +496,7 @@ export default function Page() {
           cardWho={cardWho}
           setWho={setWho}
           onDraw={draw}
+          onUndo={undoCard}
           onReshuffle={reshuffle}
         />
       )}
@@ -435,11 +537,26 @@ export default function Page() {
       {view === "rules" && <Rules />}
       {view === "score" &&
         (shared && v2 ? (
-          <SharedScore teamNames={teamNames} players={players} points={points} sjoelRows={sjoelRows} refresh={refresh} />
+          <SharedScore teamNames={teamNames} players={players} points={points} sjoelRows={sjoelRows} refresh={refresh} me={me} onFinal={() => go("final")} />
         ) : (
           <Score scores={scores} setScores={setScores} sjoelen={sjoelen} setSjoelen={setSjoelen} />
         ))}
       {view === "invite" && <Invite />}
+      {view === "sjoelen" &&
+        (full ? (
+          <>
+            <h1 className="font-display text-4xl text-gold">Sjoelen</h1>
+            <p className="mt-1 text-sm text-cream/80">
+              30 puckar, högst tre varv. Facken ger 2 · 3 · 4 · 1 poäng, och en puck i alla fyra ger 20. Två försök var – det bästa räknas.
+            </p>
+            <SjoelBoard players={players} teamNames={teamNames} sjoelRows={sjoelRows} refresh={refresh} me={me} />
+          </>
+        ) : (
+          <Score scores={scores} setScores={setScores} sjoelen={sjoelen} setSjoelen={setSjoelen} />
+        ))}
+      {view === "talk" && <Talk />}
+      {view === "mine" && <MyCards cards={myCards} me={me ?? ""} />}
+      {view === "final" && <Final teamNames={teamNames} points={points} sjoelRows={sjoelRows} />}
       {view === "watch" && <Watch team={team ?? 0} share={share} v2={!!v2} points={points} teamNames={teamNames} refresh={refresh} />}
     </main>
   );
@@ -461,6 +578,7 @@ function CardScreen(p: {
   onShow: () => void;
   onHide: () => void;
   onDraw: () => void;
+  onUndo: () => void;
   onReshuffle: () => void;
 }) {
   const lvl = LEVELS.find((l) => l.key === p.level)!;
@@ -586,6 +704,11 @@ function CardScreen(p: {
         {p.card !== null && p.shown && (
           <button onClick={p.onHide} className="rounded-2xl bg-white/10 py-3 font-display text-xl text-cream active:bg-white/20">
             Dölj kortet
+          </button>
+        )}
+        {p.card !== null && (
+          <button onClick={p.onUndo} className="rounded-2xl bg-white/5 py-2.5 text-sm font-extrabold text-cream/70 active:bg-white/15">
+            Fel kort? Ångra och lägg tillbaka det
           </button>
         )}
         {p.left > 0 ? (
@@ -872,7 +995,7 @@ function Watch(p: { team: number; share: Share; v2: boolean; points: Point[]; te
             TEAMS.filter((t) => t !== p.team).map((t) => {
               // Bara det som dragits den senaste halvtimmen: ett kort i Het moordspel, tre roller i Datingshow.
               const mine = rows
-                .filter((r) => r.spel === game && r.lag === t && now - new Date(r.skapad).getTime() < 30 * 60 * 1000)
+                .filter((r) => r.spel === game && r.lag === t && now - new Date(r.skapad).getTime() < FRESH)
                 .slice(0, game === "moord" ? 1 : 3);
               return (
                 <section key={t} className="mt-5">
@@ -924,7 +1047,7 @@ function Watch(p: { team: number; share: Share; v2: boolean; points: Point[]; te
 }
 
 /** Lagets namn och spelare. Delas mellan alla telefoner. */
-function TeamPanel(p: { team: number; name: string; members: Player[]; refresh: () => Promise<void> }) {
+function TeamPanel(p: { team: number; name: string; members: Player[]; me: string | null; setMe: (n: string | null) => void; refresh: () => Promise<void> }) {
   const [name, setName] = useState(p.name);
   const [edited, setEdited] = useState(false);
   const [player, setPlayer] = useState("");
@@ -934,8 +1057,11 @@ function TeamPanel(p: { team: number; name: string; members: Player[]; refresh: 
 
   async function saveName() {
     const n = name.trim();
-    if (!db || !edited || !n || n === p.name) return setEdited(false);
-    const { error } = await db.from(T.lag).upsert({ lag: p.team, namn: n.slice(0, 40) });
+    if (!db || !edited || n === p.name) return setEdited(false);
+    // Tomt fält = ta bort lagnamnet.
+    const { error } = n
+      ? await db.from(T.lag).upsert({ lag: p.team, namn: n.slice(0, 40) })
+      : await db.from(T.lag).delete().eq("lag", p.team);
     setMsg(error ? "Kunde inte spara lagnamnet." : "");
     await p.refresh();
     setEdited(false);
@@ -947,6 +1073,8 @@ function TeamPanel(p: { team: number; name: string; members: Player[]; refresh: 
     const { error } = await db.from(T.spelare).insert({ lag: p.team, namn: n.slice(0, 30), joker });
     setMsg(error ? (isDuplicate(error) ? `${n} finns redan i laget.` : "Kunde inte lägga till spelaren.") : "");
     if (!error) {
+      // Den som lägger till sig själv först blir automatiskt "jag" på den här telefonen.
+      if (!p.me) p.setMe(n.slice(0, 30));
       setPlayer("");
       setJoker(false);
     }
@@ -955,6 +1083,7 @@ function TeamPanel(p: { team: number; name: string; members: Player[]; refresh: 
 
   async function remove(id: number) {
     if (!db) return;
+    if (p.members.find((m) => m.id === id)?.namn === p.me) p.setMe(null);
     await db.from(T.spelare).delete().eq("id", id);
     await p.refresh();
   }
@@ -976,17 +1105,24 @@ function TeamPanel(p: { team: number; name: string; members: Player[]; refresh: 
         maxLength={40}
         className={`${field} mt-2 w-full`}
       />
-      <div className="mt-3 flex flex-wrap gap-2">
-        {p.members.map((m) => (
-          <span key={m.id} className="flex items-center gap-1 rounded-full bg-cream/15 py-1 pl-3 pr-1 font-bold">
-            {m.namn}
-            {m.joker ? " ★" : ""}
-            <button onClick={() => remove(m.id)} aria-label={`Ta bort ${m.namn}`} className="grid h-7 w-7 place-items-center rounded-full text-cream/60">
-              ✕
-            </button>
-          </span>
-        ))}
-        {p.members.length === 0 && <span className="text-sm text-cream/70">Lägg till alla i laget, så kan ni välja vem som får varje kort.</span>}
+      <p className="mt-3 text-sm font-extrabold text-gold">Vem är du? Tryck på ditt namn.</p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        {p.members.map((m) => {
+          const mine = p.me === m.namn;
+          return (
+            <span key={m.id} className={`flex items-center rounded-full font-bold ${mine ? "bg-gold text-navy" : "bg-cream/15 text-cream"}`}>
+              <button onClick={() => p.setMe(mine ? null : m.namn)} aria-pressed={mine} className="py-2 pl-4 pr-1">
+                {mine ? "✓ " : ""}
+                {m.namn}
+                {m.joker ? " ★" : ""}
+              </button>
+              <button onClick={() => remove(m.id)} aria-label={`Ta bort ${m.namn}`} className="grid h-9 w-8 place-items-center opacity-60">
+                ✕
+              </button>
+            </span>
+          );
+        })}
+        {p.members.length === 0 && <span className="text-sm text-cream/70">Ingen inlagd ännu. Skriv ditt namn här under.</span>}
       </div>
       <div className="mt-3 flex gap-2">
         <input
@@ -1078,9 +1214,9 @@ function SharedScore(p: {
   points: Point[];
   sjoelRows: SjoelRow[];
   refresh: () => Promise<void>;
+  me: string | null;
+  onFinal: () => void;
 }) {
-  const [name, setName] = useState("");
-  const [pts, setPts] = useState("");
   const [sure, setSure] = useState(false);
   const total = (t: number) => p.points.filter((x) => x.lag === t).reduce((a, x) => a + x.poang, 0);
   const part = (t: number, spel: string) => p.points.filter((x) => x.lag === t && x.spel === spel).reduce((a, x) => a + x.poang, 0);
@@ -1091,29 +1227,6 @@ function SharedScore(p: {
     await db.from(T.poang).insert({ lag: t, poang: n, spel: "bonus", notering: text });
     await p.refresh();
   }
-
-  async function saveSjoel() {
-    const n = name.trim();
-    const v = parseInt(pts, 10);
-    if (!db || !n || Number.isNaN(v) || v < 0 || v > 500) return;
-    const known = p.players.find((x) => x.namn.toLowerCase() === n.toLowerCase());
-    await db.from(T.sjoelen).insert({ namn: known?.namn ?? n.slice(0, 30), lag: known?.lag ?? null, poang: v });
-    setName("");
-    setPts("");
-    await p.refresh();
-  }
-
-  // Bästa försöket per spelare.
-  const board = Object.values(
-    p.sjoelRows.reduce<Record<string, { namn: string; lag: number | null; poang: number; tries: number; ids: number[] }>>((acc, r) => {
-      const k = r.namn.toLowerCase();
-      const cur = acc[k];
-      acc[k] = cur
-        ? { ...cur, poang: Math.max(cur.poang, r.poang), tries: cur.tries + 1, ids: [...cur.ids, r.id] }
-        : { namn: r.namn, lag: r.lag, poang: r.poang, tries: 1, ids: [r.id] };
-      return acc;
-    }, {}),
-  ).sort((a, b) => b.poang - a.poang);
 
   async function resetAll() {
     if (!sure) return setSure(true);
@@ -1161,43 +1274,252 @@ function SharedScore(p: {
       </div>
 
       <section className="mt-6 rounded-3xl border border-gold/40 bg-white/5 p-4">
-        <h2 className="font-display text-2xl text-gold">Sjoelen</h2>
-        <p className="mt-1 text-sm text-cream/80">Skriv namn och puckpoäng för varje försök. Listan visar det bästa.</p>
-        <div className="mt-3 flex gap-2">
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Namn" aria-label="Namn" list="spelare" maxLength={30}
-            className="min-w-0 flex-1 rounded-xl bg-cream px-3 py-3 text-base font-bold text-ink placeholder:text-ink/40" />
-          <datalist id="spelare">{p.players.map((x) => <option key={x.id} value={x.namn} />)}</datalist>
-          <input value={pts} onChange={(e) => setPts(e.target.value.replace(/\D/g, "").slice(0, 3))} inputMode="numeric" placeholder="Poäng" aria-label="Poäng"
-            className="w-20 rounded-xl bg-cream px-3 py-3 text-base font-bold text-ink placeholder:text-ink/40" />
-          <button onClick={saveSjoel} className="rounded-xl bg-gold px-4 font-display text-xl text-navy active:opacity-80">+</button>
-        </div>
-        <ol className="mt-3 grid gap-2">
-          {board.map((x, i) => (
-            <li key={x.namn} className="flex items-center gap-3 rounded-xl bg-white/10 px-3 py-2">
-              <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-full font-display ${i === 0 ? "bg-gold text-navy" : "bg-navy2 text-cream"}`}>{i + 1}</span>
-              <span className="min-w-0 flex-1 truncate font-bold">
-                {x.namn}
-                <span className="font-normal text-cream/60"> · {x.lag ? p.teamNames[x.lag] || `Lag ${x.lag}` : "utan lag"} · {x.tries} försök</span>
+        <h2 className="font-display text-2xl text-gold">Senaste poängen</h2>
+        <p className="mt-1 text-sm text-cream/80">Blev något fel? Ta bort raden med krysset.</p>
+        <ul className="mt-3 grid gap-2">
+          {[...p.points].reverse().slice(0, 12).map((x) => (
+            <li key={x.id} className="flex items-center gap-3 rounded-xl bg-white/10 px-3 py-2 text-sm">
+              <span className="w-10 shrink-0 font-display text-lg tabular-nums">{x.poang > 0 ? `+${x.poang}` : x.poang}</span>
+              <span className="min-w-0 flex-1 truncate">
+                <b>{p.teamNames[x.lag] || `Lag ${x.lag}`}</b> · {x.notering || x.spel}
               </span>
-              <span className="font-display text-xl tabular-nums">{x.poang}</span>
               <button
                 onClick={async () => {
-                  await db?.from(T.sjoelen).delete().in("id", x.ids);
+                  await db?.from(T.poang).delete().eq("id", x.id);
                   await p.refresh();
                 }}
-                aria-label={`Ta bort ${x.namn}`}
-                className="px-1 text-cream/50"
+                aria-label="Ta bort poängraden"
+                className="px-1 text-cream/60"
               >
                 ✕
               </button>
             </li>
           ))}
-        </ol>
+          {p.points.length === 0 && <li className="text-sm text-cream/60">Inga poäng utdelade ännu.</li>}
+        </ul>
       </section>
+
+      <section className="mt-6 rounded-3xl border border-gold/40 bg-white/5 p-4">
+        <h2 className="font-display text-2xl text-gold">Sjoelen</h2>
+        <SjoelBoard players={p.players} teamNames={p.teamNames} sjoelRows={p.sjoelRows} refresh={p.refresh} me={p.me} />
+      </section>
+
+      <button onClick={p.onFinal} className="mt-6 rounded-3xl bg-gold py-4 font-display text-2xl text-navy shadow-[0_5px_0_#7a1736] active:translate-y-1 active:shadow-none">
+        ★ Kora vinnarna
+      </button>
 
       <button onClick={resetAll} className={`mt-6 rounded-2xl py-3 text-sm font-extrabold ${sure ? "bg-wine2 text-white" : "bg-white/10 text-cream/70"}`}>
         {sure ? "Tryck igen: nollställer poäng, Sjoelen och dragna kort för alla" : "Nollställ kvällen (lag och spelare blir kvar)"}
       </button>
+    </>
+  );
+}
+
+/** Bästa försöket per spelare, bäst först. */
+function sjoelRanking(rows: SjoelRow[]) {
+  return Object.values(
+    rows.reduce<Record<string, { namn: string; lag: number | null; poang: number; tries: SjoelRow[] }>>((acc, r) => {
+      const k = r.namn.toLowerCase();
+      const cur = acc[k];
+      acc[k] = cur
+        ? { ...cur, lag: cur.lag ?? r.lag, poang: Math.max(cur.poang, r.poang), tries: [...cur.tries, r] }
+        : { namn: r.namn, lag: r.lag, poang: r.poang, tries: [r] };
+      return acc;
+    }, {}),
+  ).sort((a, b) => b.poang - a.poang);
+}
+
+/** Sjoelen: skriv in ett försök och se topplistan. compact = bara topp 5, utan inmatning. */
+function SjoelBoard(p: {
+  players: Player[];
+  teamNames: Record<number, string>;
+  sjoelRows: SjoelRow[];
+  refresh: () => Promise<void>;
+  me: string | null;
+  compact?: boolean;
+}) {
+  const [name, setName] = useState(p.me ?? "");
+  const [pts, setPts] = useState("");
+  const [msg, setMsg] = useState("");
+  const board = sjoelRanking(p.sjoelRows);
+
+  async function save() {
+    const n = name.trim();
+    const v = parseInt(pts, 10);
+    if (!n) return setMsg("Skriv ett namn.");
+    if (Number.isNaN(v) || v < 0 || v > 500) return setMsg("Skriv puckpoängen som ett tal.");
+    if (!db) return;
+    const known = p.players.find((x) => x.namn.toLowerCase() === n.toLowerCase());
+    const { error } = await db.from(T.sjoelen).insert({ namn: known?.namn ?? n.slice(0, 30), lag: known?.lag ?? null, poang: v });
+    setMsg(error ? "Kunde inte spara. Försök igen." : "");
+    if (!error) {
+      setPts("");
+      if (!p.me) setName("");
+    }
+    await p.refresh();
+  }
+
+  async function removeTry(id: number) {
+    await db?.from(T.sjoelen).delete().eq("id", id);
+    await p.refresh();
+  }
+
+  const field = "rounded-xl bg-cream px-3 py-3 text-base font-bold text-ink placeholder:text-ink/40";
+  return (
+    <>
+      {!p.compact && (
+        <>
+          <p className="mt-3 text-sm font-extrabold text-gold">Lägg in ett försök</p>
+          <div className="mt-2 flex gap-2">
+            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Namn" aria-label="Namn" list="spelare" maxLength={30} className={`${field} min-w-0 flex-1`} />
+            <datalist id="spelare">{p.players.map((x) => <option key={x.id} value={x.namn} />)}</datalist>
+            <input value={pts} onChange={(e) => setPts(e.target.value.replace(/\D/g, "").slice(0, 3))} onKeyDown={(e) => e.key === "Enter" && save()}
+              inputMode="numeric" placeholder="Poäng" aria-label="Poäng" className={`${field} w-20`} />
+            <button onClick={save} aria-label="Spara försöket" className="rounded-xl bg-gold px-4 font-display text-xl text-navy active:opacity-80">+</button>
+          </div>
+          {msg && <p className="mt-2 text-sm font-bold text-[#f3a9b8]">{msg}</p>}
+        </>
+      )}
+      <ol className="mt-3 grid gap-2">
+        {(p.compact ? board.slice(0, 5) : board).map((x, i) => (
+          <li key={x.namn} className={`rounded-xl px-3 py-2 ${p.me && x.namn === p.me ? "bg-gold/25" : "bg-white/10"}`}>
+            <div className="flex items-center gap-3">
+              <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-full font-display ${i === 0 ? "bg-gold text-navy" : "bg-navy2 text-cream"}`}>{i + 1}</span>
+              <span className="min-w-0 flex-1 truncate font-bold">
+                {x.namn}
+                <span className="font-normal text-cream/60"> · {x.lag ? p.teamNames[x.lag] || `Lag ${x.lag}` : "utan lag"}</span>
+              </span>
+              <span className="font-display text-xl tabular-nums">{x.poang}</span>
+            </div>
+            {!p.compact && (
+              <div className="mt-1.5 flex flex-wrap gap-1.5 pl-10">
+                {x.tries.map((t, j) => (
+                  <button key={t.id} onClick={() => removeTry(t.id)} aria-label={`Ta bort försök ${j + 1} för ${x.namn}`}
+                    className="rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-cream/80">
+                    Försök {j + 1}: {t.poang} ✕
+                  </button>
+                ))}
+              </div>
+            )}
+          </li>
+        ))}
+        {board.length === 0 && <li className="text-sm text-cream/60">Ingen har spelat ännu.</li>}
+      </ol>
+    </>
+  );
+}
+
+/** Korten som dragits åt den som håller i telefonen. */
+function MyCards(p: { cards: Drawn[]; me: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <h1 className="font-display text-4xl text-gold">Ditt kort, {p.me}</h1>
+      <p className="mt-1 text-sm text-cream/80">Bara du ska se det här. Kortet försvinner härifrån efter en halvtimme.</p>
+      {p.cards.length === 0 && <p className="mt-5 rounded-3xl bg-white/5 p-5 text-cream/70">Du har inget kort just nu.</p>}
+      {p.cards.length > 0 && !open && (
+        <button onClick={() => setOpen(true)} className="mt-5 flex min-h-[16rem] w-full flex-col items-center justify-center rounded-3xl bg-navy2 p-6 shadow-[inset_0_0_0_3px_#f2c14e]">
+          <span className="font-display text-5xl text-gold">★</span>
+          <span className="mt-4 rounded-full bg-gold px-5 py-2 font-extrabold text-navy">Tryck för att visa</span>
+        </button>
+      )}
+      {open &&
+        p.cards.map((r) => {
+          const lvl = LEVELS.find((l) => l.key === r.niva);
+          const st = LEVEL_STYLE[r.niva as Level] ?? LEVEL_STYLE.latt;
+          const d = r.spel === "dating" ? DATING[r.niva as Level]?.[r.kort] : null;
+          const m = r.spel === "moord" ? MOORD[r.niva as Level]?.[r.kort] : null;
+          return (
+            <article key={cardKey(r)} className="pop mt-5 overflow-hidden rounded-3xl bg-cream text-ink">
+              <div className={`${st.bg} ${st.text} flex justify-between px-5 py-2 text-sm font-extrabold uppercase tracking-wider`}>
+                <span>{GAME_NAME[r.spel]}</span>
+                <span>{lvl?.name} · {lvl?.points} p</span>
+              </div>
+              {d && (
+                <div className="p-5">
+                  <h2 className={`font-display text-4xl leading-tight ${st.ink}`}>{d.role}</h2>
+                  <p className="mt-3 text-lg leading-snug">{d.tip}</p>
+                  <p className={`mt-4 rounded-2xl ${st.soft} p-3 text-base font-extrabold text-[#8f1027]`}>Säg inte: {d.forbidden.join(" · ")}</p>
+                </div>
+              )}
+              {m && (
+                <div className="grid gap-3 p-5">
+                  {([["Vem", m.vem], ["Var", m.var], ["Med vad", m.medVad]] as const).map(([k, v]) => (
+                    <div key={k}>
+                      <span className={`rounded-full ${st.soft} px-3 py-0.5 text-[0.7rem] font-extrabold uppercase tracking-widest`}>{k}</span>
+                      <p className={`mt-1 font-display text-3xl leading-tight ${st.ink}`}>{v}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </article>
+          );
+        })}
+      {open && (
+        <button onClick={() => setOpen(false)} className="mt-4 w-full rounded-2xl bg-white/10 py-3 font-display text-xl text-cream">
+          Dölj kortet
+        </button>
+      )}
+    </>
+  );
+}
+
+/** Vinnarskärmen vid tolvslaget. */
+function Final(p: { teamNames: Record<number, string>; points: Point[]; sjoelRows: SjoelRow[] }) {
+  const total = (t: number) => p.points.filter((x) => x.lag === t).reduce((a, x) => a + x.poang, 0);
+  const ranked = [...TEAMS].sort((a, b) => total(b) - total(a));
+  const top = total(ranked[0]);
+  const winners = ranked.filter((t) => total(t) === top && top > 0);
+  const sjoel = sjoelRanking(p.sjoelRows);
+  const champs = sjoel.filter((x) => x.poang === sjoel[0]?.poang);
+  const colors = ["#f2c14e", "#a0274b", "#fbf5e6", "#2b9a80", "#5b7bd6", "#e9a9b8"];
+  return (
+    <>
+      <div className="confetti" aria-hidden>
+        {Array.from({ length: 36 }, (_, i) => (
+          <i key={i} style={{ left: `${(i * 37) % 100}%`, background: colors[i % colors.length], animationDuration: `${3 + (i % 5) * 0.7}s`, animationDelay: `${-(i % 9) * 0.6}s` }} />
+        ))}
+      </div>
+      <div className="relative z-10 text-center">
+        <p className="text-[0.7rem] font-extrabold uppercase tracking-[0.3em] text-gold">Gott nytt år · Gelukkig Nieuwjaar</p>
+        <h1 className="mt-2 font-display text-5xl text-gold [text-shadow:0_4px_0_#7a1736]">Kvällens vinnare</h1>
+
+        <section className="mt-6 rounded-3xl bg-gold p-6 text-navy">
+          <p className="text-sm font-extrabold uppercase tracking-widest">Kvällens lag</p>
+          {winners.length ? (
+            <>
+              <p className="mt-1 font-display text-5xl leading-tight">{winners.map((t) => p.teamNames[t] || `Lag ${t}`).join(" & ")}</p>
+              <p className="mt-1 font-display text-2xl">{top} poäng</p>
+            </>
+          ) : (
+            <p className="mt-1 font-display text-2xl">Inga poäng utdelade ännu</p>
+          )}
+        </section>
+
+        <ol className="mt-3 grid gap-2">
+          {ranked.map((t, i) => (
+            <li key={t} className="flex items-center justify-between rounded-2xl bg-cream/10 px-4 py-2 font-bold">
+              <span>{i + 1}. {p.teamNames[t] || `Lag ${t}`}</span>
+              <span className="font-display text-xl tabular-nums">{total(t)}</span>
+            </li>
+          ))}
+        </ol>
+
+        <section className="mt-6 rounded-3xl bg-cream p-6 text-ink">
+          <p className="text-sm font-extrabold uppercase tracking-widest text-navy2">Sjoelmästare</p>
+          {champs.length ? (
+            <>
+              <p className="mt-1 font-display text-4xl leading-tight text-wine">{champs.map((x) => x.namn).join(" & ")}</p>
+              <p className="mt-1 font-display text-2xl">{champs[0].poang} puckpoäng</p>
+            </>
+          ) : (
+            <p className="mt-1 font-display text-2xl">Ingen har spelat ännu</p>
+          )}
+          <p className="mt-3 text-sm font-bold text-ink/70">
+            {sjoel.slice(champs.length, champs.length + 4).map((x, i) => `${champs.length + i + 1}. ${x.namn} ${x.poang}`).join("  ·  ")}
+          </p>
+        </section>
+      </div>
     </>
   );
 }
