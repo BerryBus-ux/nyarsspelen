@@ -6,7 +6,9 @@ import { DATING, LEVELS, MOORD, QUESTIONS, type Level } from "@/lib/cards";
 import { cardKey, db, isDuplicate, isMissingTable, T, TABLE, type Drawn, type Player, type Point, type SjoelRow } from "@/lib/db";
 
 type Game = "dating" | "moord";
-type View = "home" | Game | "rules" | "questions" | "score" | "invite" | "watch" | "sjoelen" | "mine" | "final" | "talk";
+type View = "home" | Game | "rules" | "questions" | "score" | "invite" | "watch" | "sjoelen" | "mine" | "final" | "talk" | "team" | "more";
+/** Skärmarna som nås direkt från menyn längst ner. */
+const TABS: View[] = ["home", "watch", "score", "team", "more"];
 /** off = Supabase är inte inkopplat, nosql = SQL-filen är inte körd, error = ingen kontakt just nu */
 type Share = "off" | "checking" | "ok" | "nosql" | "error";
 type Sjoeler = { name: string; score: number };
@@ -172,6 +174,7 @@ export default function Page() {
   }, []);
 
   function go(v: View) {
+    if (v === view && !level) return;
     history.pushState({ view: v, level: null }, "");
     apply(v, null);
   }
@@ -281,32 +284,47 @@ export default function Page() {
   if (!ready) return <main className="min-h-dvh" />;
 
   return (
-    <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col px-5 pb-10 pt-[max(1.25rem,env(safe-area-inset-top))]">
-      {view !== "home" && (
+    <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col px-5 pb-32 pt-[max(1.25rem,env(safe-area-inset-top))]">
+      {(!TABS.includes(view) || (game && level)) && (
         <button
           onClick={() => history.back()}
           className="mb-4 self-start rounded-full bg-white/10 px-4 py-2 text-sm font-bold text-cream active:bg-white/20"
         >
-          ← {game && level ? "Byt svårighetsgrad" : "Till start"}
+          ← {game && level ? "Byt svårighetsgrad" : "Tillbaka"}
         </button>
       )}
 
       {view === "home" && (
         <>
-          <header className="pb-6 pt-6 text-center">
-            <p className="text-[0.7rem] font-extrabold uppercase tracking-[0.3em] text-gold">
-              Gott nytt år · Gelukkig Nieuwjaar
-            </p>
-            <h1 className="mt-2 font-display text-6xl leading-none text-gold [text-shadow:0_4px_0_#7a1736]">
-              Nyårsspelen
-            </h1>
-            {me && team && (
-              <p className="mt-3 text-sm font-bold text-cream/90">
-                Hej {me}! Du spelar i {teamNames[team] || `lag ${team}`}.{" "}
-                <button onClick={() => setMe(null)} className="underline">Inte du?</button>
-              </p>
-            )}
+          <header className="flex items-center justify-between gap-3 pb-5 pt-1">
+            <div className="min-w-0">
+              <p className="text-[0.6rem] font-extrabold uppercase tracking-[0.25em] text-gold">Gott nytt år · Gelukkig Nieuwjaar</p>
+              <h1 className="font-display text-[2.6rem] leading-none text-gold [text-shadow:0_3px_0_#7a1736]">Nyårsspelen</h1>
+            </div>
+            <button
+              onClick={() => go("team")}
+              aria-label="Ditt lag"
+              className={`shrink-0 rounded-2xl px-3 py-2 text-center leading-tight ${team ? "bg-white/10 text-cream" : "bg-gold text-navy"}`}
+            >
+              <span className="block font-display text-lg">{team ? `Lag ${team}` : "Välj lag"}</span>
+              {team && <span className="block max-w-[6.5rem] truncate text-[0.65rem] font-extrabold opacity-80">{me ?? "Vem är du?"}</span>}
+            </button>
           </header>
+
+          {!team && (
+            <button onClick={() => go("team")} className="mb-4 rounded-3xl bg-gold p-5 text-left text-navy shadow-[0_5px_0_#7a1736]">
+              <span className="font-display text-2xl">Börja här: välj ditt lag</span>
+              <span className="block text-sm font-extrabold">Sedan skriver du in vem du är, och så är du med.</span>
+            </button>
+          )}
+          {team && (
+            <p className="mb-4 text-lg font-bold text-cream">
+              {me ? `Hej ${me}!` : "Hej!"} Du spelar i <span className="text-gold">{teamNames[team] || `lag ${team}`}</span>.
+              {full && !me && (
+                <button onClick={() => go("team")} className="ml-1 underline">Välj ditt namn</button>
+              )}
+            </p>
+          )}
 
           {myCards.length > 0 && (
             <button onClick={() => go("mine")} className="pop mb-4 rounded-3xl bg-gold p-4 text-left text-navy shadow-[0_5px_0_#7a1736]">
@@ -315,8 +333,68 @@ export default function Page() {
             </button>
           )}
 
+          <div className="grid grid-cols-2 gap-3">
+            {(
+              [
+                ["dating", "Datingshow", "Hemliga roller i panelen", "bg-wine2 text-white", "M12 20.5S3.5 15 3.5 9.2A4.4 4.4 0 0 1 12 7.3a4.4 4.4 0 0 1 8.5 1.9C20.5 15 12 20.5 12 20.5Z", true],
+                ["moord", "Het moordspel", "Charader i kedja", "bg-gold text-navy", "M10.5 3.5a7 7 0 1 0 4.4 12.5l4.3 4.3 1.8-1.8-4.3-4.3A7 7 0 0 0 10.5 3.5Zm0 2.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9Z", true],
+                ["sjoelen", "Sjoelen", "Topplista och resultat", "bg-[#3b5bb5] text-white", "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 5.5a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7Z", false],
+                ["talk", "Samtalsspelet", "Heta åsikter och fler", "bg-latt text-white", "M4 4.5h16v11H9.5L5 19.5v-4H4v-11Z", false],
+              ] as const
+            ).map(([v, name, sub, color, icon, needsTeam]) => (
+              <button
+                key={v}
+                onClick={() => go(needsTeam && !team ? "team" : v)}
+                className={`flex aspect-[1/1.02] flex-col justify-between rounded-[1.75rem] ${color} p-4 text-left shadow-[0_6px_0_rgba(0,0,0,0.35)] active:translate-y-1 active:shadow-none`}
+              >
+                <svg viewBox="0 0 24 24" className="h-12 w-12" aria-hidden>
+                  <path d={icon} fill="currentColor" fillRule="evenodd" />
+                </svg>
+                <span>
+                  <span className="block font-display text-[1.45rem] leading-tight">{name}</span>
+                  <span className="mt-0.5 block text-xs font-extrabold opacity-85">{sub}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+
+          {full && (
+            <>
+              <section className="mt-6 rounded-3xl bg-white/5 p-4">
+                <div className="flex items-baseline justify-between">
+                  <h2 className="font-display text-xl text-gold">Ställningen</h2>
+                  <button onClick={() => go("score")} className="text-sm font-extrabold text-cream/80 underline">Poängtavlan</button>
+                </div>
+                <div className="mt-2 grid grid-cols-4 gap-2">
+                  {TEAMS.map((t) => {
+                    const lead = total(t) > 0 && total(t) === Math.max(...TEAMS.map(total));
+                    return (
+                      <div key={t} className={`rounded-2xl px-1 py-2 text-center ${lead ? "bg-gold text-navy" : "bg-cream/10 text-cream"}`}>
+                        <p className="font-display text-3xl tabular-nums leading-none">{total(t)}</p>
+                        <p className="mt-1 truncate text-[0.65rem] font-extrabold">{teamNames[t] || `Lag ${t}`}</p>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+              <section className="mt-3 rounded-3xl bg-white/5 p-4">
+                <div className="flex items-baseline justify-between">
+                  <h2 className="font-display text-xl text-gold">Sjoelen – topp 5</h2>
+                  <button onClick={() => go("sjoelen")} className="text-sm font-extrabold text-cream/80 underline">Lägg in resultat</button>
+                </div>
+                <SjoelBoard players={players} teamNames={teamNames} sjoelRows={sjoelRows} refresh={refresh} me={me} compact />
+              </section>
+            </>
+          )}
+        </>
+      )}
+
+      {view === "team" && (
+        <>
+          <h1 className="font-display text-4xl text-gold">Ditt lag</h1>
+          <p className="mb-4 mt-1 text-sm text-cream/80">Välj lag, skriv in spelarna och tryck på ditt eget namn.</p>
           <section className="rounded-3xl border border-gold/40 bg-white/5 p-4">
-            <h2 className="font-display text-xl text-gold">1. Vilket lag är ni?</h2>
+            <h2 className="font-display text-xl text-gold">Vilket lag är ni?</h2>
             <p className="mt-1 text-sm text-cream/80">
               Varje lag väljer sitt eget nummer. Då får inga lag samma kort.
             </p>
@@ -359,89 +437,34 @@ export default function Page() {
             </p>
           )}
 
-          <section className={`mt-5 transition ${team ? "" : "pointer-events-none opacity-40"}`}>
-            <h2 className="font-display text-xl text-gold">2. Välj spel</h2>
-            <div className="mt-3 grid gap-3">
-              <button
-                onClick={() => go("dating")}
-                className="rounded-3xl bg-cream p-5 text-left text-ink shadow-[0_6px_0_#f2c14e] active:translate-y-1 active:shadow-[0_2px_0_#f2c14e]"
-              >
-                <span className="font-display text-3xl text-wine">♥ Datingshow</span>
-                <span className="mt-1 block text-sm font-bold">Dra hemliga roller till panelen</span>
-              </button>
-              <button
-                onClick={() => go("moord")}
-                className="rounded-3xl bg-cream p-5 text-left text-ink shadow-[0_6px_0_#a0274b] active:translate-y-1 active:shadow-[0_2px_0_#a0274b]"
-              >
-                <span className="font-display text-3xl text-wine">Het moordspel</span>
-                <span className="mt-1 block text-sm font-bold">Vem, var och med vad – som charad i kedja</span>
-              </button>
-              <button
-                onClick={() => go("sjoelen")}
-                className="rounded-3xl bg-cream p-5 text-left text-ink shadow-[0_6px_0_#5b7bd6] active:translate-y-1 active:shadow-[0_2px_0_#5b7bd6]"
-              >
-                <span className="font-display text-3xl text-navy2">● Sjoelen</span>
-                <span className="mt-1 block text-sm font-bold">Skriv in ditt resultat och se topplistan</span>
-              </button>
-              <button
-                onClick={() => go("talk")}
-                className="rounded-3xl bg-cream p-5 text-left text-ink shadow-[0_6px_0_#2b9a80] active:translate-y-1 active:shadow-[0_2px_0_#2b9a80]"
-              >
-                <span className="font-display text-3xl text-wine">Samtalsspelet</span>
-                <span className="mt-1 block text-sm font-bold">Heta åsikter, Vem i rummet och fler – läs högt och skratta</span>
-              </button>
-            </div>
-          </section>
-
-          {full && (
-            <section className="mt-6">
-              <div className="flex items-baseline justify-between">
-                <h2 className="font-display text-xl text-gold">Ställningen just nu</h2>
-                <button onClick={() => go("score")} className="text-sm font-extrabold text-cream/80 underline">Hela poängtavlan</button>
-              </div>
-              <div className="mt-2 grid grid-cols-4 gap-2">
-                {TEAMS.map((t) => {
-                  const lead = total(t) > 0 && total(t) === Math.max(...TEAMS.map(total));
-                  return (
-                    <div key={t} className={`rounded-2xl px-1 py-2 text-center ${lead ? "bg-gold text-navy" : "bg-cream/10 text-cream"}`}>
-                      <p className="font-display text-3xl tabular-nums leading-none">{total(t)}</p>
-                      <p className="mt-1 truncate text-[0.65rem] font-extrabold">{teamNames[t] || `Lag ${t}`}</p>
-                    </div>
-                  );
-                })}
-              </div>
-              <div className="mt-4 rounded-3xl border border-gold/40 bg-white/5 p-4">
-                <div className="flex items-baseline justify-between">
-                  <h2 className="font-display text-xl text-gold">Sjoelen – topp 5</h2>
-                  <button onClick={() => go("sjoelen")} className="text-sm font-extrabold text-cream/80 underline">Öppna</button>
-                </div>
-                <SjoelBoard players={players} teamNames={teamNames} sjoelRows={sjoelRows} refresh={refresh} me={me} compact />
-              </div>
-            </section>
+          {team && (
+            <button onClick={() => go("home")} className="mt-5 rounded-3xl bg-gold py-4 font-display text-2xl text-navy shadow-[0_5px_0_#7a1736] active:translate-y-1 active:shadow-none">
+              Klart – till spelen
+            </button>
           )}
+        </>
+      )}
 
-          <button
-            onClick={() => go("watch")}
-            disabled={!team}
-            className="mt-6 rounded-3xl border-2 border-gold bg-navy2 px-5 py-4 text-left disabled:opacity-40"
-          >
-            <span className="font-display text-2xl text-gold">Se de andra lagens kort</span>
-            <span className="mt-0.5 block text-sm font-bold text-cream/80">För er som tittar på och dömer</span>
-          </button>
-
-          <div className="mt-3 grid grid-cols-2 gap-3">
-            <button onClick={() => go("questions")} className="rounded-2xl bg-white/10 px-3 py-4 font-display text-lg text-cream active:bg-white/20">
-              Dejtarens frågor
-            </button>
-            <button onClick={() => go("rules")} className="rounded-2xl bg-white/10 px-3 py-4 font-display text-lg text-cream active:bg-white/20">
-              Regler
-            </button>
-            <button onClick={() => go("score")} className="rounded-2xl bg-white/10 px-3 py-4 font-display text-lg text-cream active:bg-white/20">
-              Poängtavla
-            </button>
-            <button onClick={() => go("invite")} className="rounded-2xl bg-white/10 px-3 py-4 font-display text-lg text-cream active:bg-white/20">
-              QR-kod
-            </button>
+      {view === "more" && (
+        <>
+          <h1 className="font-display text-4xl text-gold">Mer</h1>
+          <div className="mt-4 grid gap-3">
+            {(
+              [
+                ["questions", "Dejtarens frågor", "30 frågor till Datingshow, med slumpknapp"],
+                ["rules", "Regler", "Så spelar ni alla spelen"],
+                ["invite", "QR-kod", "Bjud in fler och lägg appen på hemskärmen"],
+                ...(full ? ([["final", "★ Kora vinnarna", "Visa kvällens lag och sjoelmästare"]] as const) : []),
+              ] as const
+            ).map(([v, name, sub]) => (
+              <button key={v} onClick={() => go(v)} className="flex items-center justify-between rounded-3xl bg-white/10 px-5 py-4 text-left active:bg-white/20">
+                <span>
+                  <span className="block font-display text-2xl text-cream">{name}</span>
+                  <span className="text-sm font-bold text-cream/70">{sub}</span>
+                </span>
+                <span className="font-display text-2xl text-gold">›</span>
+              </button>
+            ))}
           </div>
         </>
       )}
@@ -557,6 +580,36 @@ export default function Page() {
       {view === "talk" && <Talk />}
       {view === "mine" && <MyCards cards={myCards} me={me ?? ""} />}
       {view === "final" && <Final teamNames={teamNames} points={points} sjoelRows={sjoelRows} />}
+
+      <nav className="fixed inset-x-0 bottom-0 z-50 border-t border-gold/30 bg-navy/95 backdrop-blur" aria-label="Meny">
+        <div className="mx-auto grid max-w-md grid-cols-5 px-2 pb-[max(0.4rem,env(safe-area-inset-bottom))] pt-1.5">
+          {(
+            [
+              ["home", "Spela", "M5 4.5h14a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18V6A1.5 1.5 0 0 1 5 4.5Zm5 4v7l6-3.5-6-3.5Z"],
+              ["watch", "Titta", "M12 5.5c5 0 8.5 4.3 9.5 6.5-1 2.200-4.5 6.5-9.5 6.5S3.5 14.200 2.5 12C3.5 9.8 7 5.5 12 5.5Zm0 3a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z"],
+              ["score", "Poäng", "M7 3.5h10v2h3.5v3.5a4 4 0 0 1-3.900 4A5 5 0 0 1 13.200 15.8V18H16v2.5H8V18h2.8v-2.200A5 5 0 0 1 7.400 13 4 4 0 0 1 3.5 9V5.5H7v-2Zm0 4H5.5V9A2 2 0 0 0 7 10.900V7.5Zm10 0v3.400A2 2 0 0 0 18.5 9V7.5H17Z"],
+              ["team", "Laget", "M8.5 5a3 3 0 1 1 0 6 3 3 0 0 1 0-6Zm8 1.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5ZM2.5 18.5c0-3 2.700-5 6-5s6 2 6 5v1h-12v-1Zm13.5 1v-1c0-1.3-.4-2.5-1.100-3.5.5-.1 1-.2 1.600-.2 2.8 0 5 1.600 5 4v.7H16Z"],
+              ["more", "Mer", "M5 10a2 2 0 1 1 0 4 2 2 0 0 1 0-4Zm7 0a2 2 0 1 1 0 4 2 2 0 0 1 0-4Zm7 0a2 2 0 1 1 0 4 2 2 0 0 1 0-4Z"],
+            ] as const
+          ).map(([v, label, icon]) => {
+            const on = v === view || (v === "home" && !TABS.includes(view));
+            return (
+              <button key={v} onClick={() => go(v)} aria-current={on ? "page" : undefined} className={`flex flex-col items-center gap-0.5 rounded-2xl py-1.5 ${on ? "text-gold" : "text-cream/60"}`}>
+                <svg viewBox="0 0 24 24" className="h-7 w-7" aria-hidden>
+                  <path d={icon} fill="currentColor" fillRule="evenodd" />
+                </svg>
+                <span className="text-[0.68rem] font-extrabold">{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+      {view === "watch" && !team && (
+        <button onClick={() => go("team")} className="mb-4 rounded-3xl bg-gold p-5 text-left text-navy">
+          <span className="font-display text-2xl">Välj lag först</span>
+          <span className="block text-sm font-extrabold">Då döljs ert eget kort här.</span>
+        </button>
+      )}
       {view === "watch" && <Watch team={team ?? 0} share={share} v2={!!v2} points={points} teamNames={teamNames} refresh={refresh} />}
     </main>
   );
