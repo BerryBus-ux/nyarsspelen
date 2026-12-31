@@ -17,7 +17,7 @@ export const T = {
 } as const;
 
 export type Drawn = { spel: "dating" | "moord"; niva: string; kort: number; lag: number; skapad: string; spelare?: string | null };
-export type Player = { id: number; lag: number; namn: string; joker: boolean };
+export type Player = { id: number; lag: number; namn: string; joker: boolean; ledare?: boolean; alder?: number | null };
 export type Point = { id: number; lag: number; poang: number; spel: string; notering: string | null; kalla: string | null };
 export type SjoelRow = { id: number; namn: string; lag: number | null; poang: number };
 

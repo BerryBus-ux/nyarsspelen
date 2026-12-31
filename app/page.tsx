@@ -1,12 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Lottery from "@/components/Lottery";
 import Talk from "@/components/Talk";
 import { DATING, LEVELS, MOORD, QUESTIONS, type Level } from "@/lib/cards";
 import { cardKey, db, isDuplicate, isMissingTable, T, TABLE, type Drawn, type Player, type Point, type SjoelRow } from "@/lib/db";
 
 type Game = "dating" | "moord";
-type View = "home" | Game | "rules" | "questions" | "score" | "invite" | "watch" | "sjoelen" | "mine" | "final" | "talk" | "team" | "more";
+type View = "home" | Game | "rules" | "questions" | "score" | "invite" | "watch" | "sjoelen" | "mine" | "final" | "talk" | "team" | "more" | "lottery";
 /** Skärmarna som nås direkt från menyn längst ner. */
 const TABS: View[] = ["home", "watch", "score", "team", "more"];
 /** off = Supabase är inte inkopplat, nosql = SQL-filen är inte körd, error = ingen kontakt just nu */
@@ -68,14 +69,19 @@ export default function Page() {
   /** Vem som håller i den här telefonen (sparas i telefonen). */
   const [me, setMe] = useState<string | null>(null);
   const [cards, setCards] = useState<Drawn[]>([]);
+  /** true när SQL-fil 03 är körd (lagledare och ålder). */
+  const [v3, setV3] = useState(false);
   const [cardWho, setCardWho] = useState<string | null>(null);
 
   /** Hämtar lag, spelare, poäng och Sjoelen-resultat som alla telefoner delar. */
   const refresh = useCallback(async () => {
     if (!db) return;
-    const [l, sp, po, sj, ca] = await Promise.all([
+    // Kolumnerna ledare och alder finns först när SQL-fil 03 är körd.
+    let sp = await db.from(T.spelare).select("id,lag,namn,joker,ledare,alder").order("id");
+    const extra = !sp.error;
+    if (sp.error) sp = (await db.from(T.spelare).select("id,lag,namn,joker").order("id")) as unknown as typeof sp;
+    const [l, po, sj, ca] = await Promise.all([
       db.from(T.lag).select("lag,namn"),
-      db.from(T.spelare).select("id,lag,namn,joker").order("id"),
       db.from(T.poang).select("id,lag,poang,spel,notering,kalla").order("id"),
       db.from(T.sjoelen).select("id,namn,lag,poang").order("id"),
       db.from(TABLE).select("spel,niva,kort,lag,skapad,spelare").order("skapad", { ascending: false }).limit(60),
@@ -87,6 +93,7 @@ export default function Page() {
     }
     setTeamNames(Object.fromEntries((l.data ?? []).map((r) => [r.lag as number, r.namn as string])));
     setPlayers((sp.data ?? []) as Player[]);
+    setV3(extra);
     setPoints((po.data ?? []) as Point[]);
     setSjoelRows((sj.data ?? []) as SjoelRow[]);
     setCards((ca.data ?? []) as Drawn[]);
@@ -393,6 +400,13 @@ export default function Page() {
         <>
           <h1 className="font-display text-4xl text-gold">Ditt lag</h1>
           <p className="mb-4 mt-1 text-sm text-cream/80">Välj lag, skriv in spelarna och tryck på ditt eget namn.</p>
+          <button onClick={() => go("lottery")} className="mb-4 flex items-center justify-between rounded-3xl border-2 border-gold bg-navy2 px-5 py-4 text-left">
+            <span>
+              <span className="block font-display text-2xl text-gold">Slumpa lag</span>
+              <span className="text-sm font-bold text-cream/80">Skriv in alla med ålder – appen gör rättvisa lag</span>
+            </span>
+            <span className="font-display text-2xl text-gold">›</span>
+          </button>
           <section className="rounded-3xl border border-gold/40 bg-white/5 p-4">
             <h2 className="font-display text-xl text-gold">Vilket lag är ni?</h2>
             <p className="mt-1 text-sm text-cream/80">
@@ -494,6 +508,15 @@ export default function Page() {
               );
             })}
           </div>
+          {game === "dating" && (
+            <button onClick={() => go("questions")} className="mt-4 flex items-center justify-between rounded-3xl border-2 border-gold bg-navy2 px-5 py-4 text-left">
+              <span>
+                <span className="block font-display text-2xl text-gold">Dejtarens frågor</span>
+                <span className="text-sm font-bold text-cream/80">30 frågor att ställa till panelen</span>
+              </span>
+              <span className="font-display text-2xl text-gold">›</span>
+            </button>
+          )}
           <p className="mt-5 text-sm text-cream/70">
             {game === "dating"
               ? "Poäng: varje rätt gissad roll ger kortets poäng. Säger du ett förbjudet ord ger ditt kort 0."
@@ -578,6 +601,7 @@ export default function Page() {
           <Score scores={scores} setScores={setScores} sjoelen={sjoelen} setSjoelen={setSjoelen} />
         ))}
       {view === "talk" && <Talk />}
+      {view === "lottery" && <Lottery players={players} canSave={full} hasExtra={v3} refresh={refresh} onDone={() => history.back()} />}
       {view === "mine" && <MyCards cards={myCards} me={me ?? ""} />}
       {view === "final" && <Final teamNames={teamNames} points={points} sjoelRows={sjoelRows} />}
 
@@ -1158,6 +1182,11 @@ function TeamPanel(p: { team: number; name: string; members: Player[]; me: strin
         maxLength={40}
         className={`${field} mt-2 w-full`}
       />
+      {p.members.some((m) => m.ledare) && (
+        <p className="mt-3 text-sm font-bold text-cream">
+          ⚑ Lagledare: {p.members.filter((m) => m.ledare).map((m) => m.namn).join(", ")} – har appen igång för laget.
+        </p>
+      )}
       <p className="mt-3 text-sm font-extrabold text-gold">Vem är du? Tryck på ditt namn.</p>
       <div className="mt-2 flex flex-wrap gap-2">
         {p.members.map((m) => {
@@ -1167,6 +1196,7 @@ function TeamPanel(p: { team: number; name: string; members: Player[]; me: strin
               <button onClick={() => p.setMe(mine ? null : m.namn)} aria-pressed={mine} className="py-2 pl-4 pr-1">
                 {mine ? "✓ " : ""}
                 {m.namn}
+                {m.ledare ? " ⚑" : ""}
                 {m.joker ? " ★" : ""}
               </button>
               <button onClick={() => remove(m.id)} aria-label={`Ta bort ${m.namn}`} className="grid h-9 w-8 place-items-center opacity-60">
@@ -1308,7 +1338,7 @@ function SharedScore(p: {
                   <p className="truncate font-display text-2xl">{p.teamNames[t] || `Lag ${t}`}</p>
                   <p className="truncate text-xs font-bold opacity-70">
                     {p.teamNames[t] ? `Lag ${t} · ` : ""}
-                    {p.players.filter((x) => x.lag === t).map((x) => x.namn + (x.joker ? " ★" : "")).join(", ") || "inga spelare inlagda"}
+                    {p.players.filter((x) => x.lag === t).map((x) => x.namn + (x.ledare ? " ⚑" : "") + (x.joker ? " ★" : "")).join(", ") || "inga spelare inlagda"}
                   </p>
                 </div>
                 <span className="font-display text-5xl tabular-nums">{total(t)}</span>
