@@ -2,9 +2,12 @@
 
 import { useEffect, useState } from "react";
 import { DATING, LEVELS, MOORD, QUESTIONS, type Level } from "@/lib/cards";
+import { db, isDuplicate, isMissingTable, TABLE, type Drawn } from "@/lib/db";
 
 type Game = "dating" | "moord";
-type View = "home" | Game | "rules" | "questions" | "score" | "invite";
+type View = "home" | Game | "rules" | "questions" | "score" | "invite" | "watch";
+/** off = Supabase är inte inkopplat, nosql = SQL-filen är inte körd, error = ingen kontakt just nu */
+type Share = "off" | "checking" | "ok" | "nosql" | "error";
 type Sjoeler = { name: string; score: number };
 type Used = Record<string, number[]>;
 
@@ -47,6 +50,29 @@ export default function Page() {
   const [question, setQuestion] = useState<string | null>(null);
   const [scores, setScores] = useState<number[]>(TEAMS.map(() => 0));
   const [sjoelen, setSjoelen] = useState<Sjoeler[]>([]);
+  const [share, setShare] = useState<Share>(db ? "checking" : "off");
+  const [taken, setTaken] = useState<{ niva: string; kort: number }[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  // Finns den delade tabellen? Avgör om korten delas mellan telefonerna.
+  useEffect(() => {
+    if (!db) return;
+    db.from(TABLE).select("kort").limit(1).then(({ error }) => {
+      setShare(!error ? "ok" : isMissingTable(error) ? "nosql" : "error");
+    });
+  }, []);
+
+  /** Hämtar vilka kort som redan är dragna i ett spel, av alla lag. */
+  async function loadTaken(g: Game) {
+    if (!db || share !== "ok") return null;
+    const { data, error } = await db.from(TABLE).select("niva,kort").eq("spel", g);
+    if (error) {
+      setShare(isMissingTable(error) ? "nosql" : "error");
+      return null;
+    }
+    setTaken(data ?? []);
+    return data ?? [];
+  }
 
   // Läs sparat lag och dragna kort från telefonen (finns kvar om sidan laddas om).
   useEffect(() => {
@@ -80,6 +106,10 @@ export default function Page() {
     setCard(null);
     setShown(false);
     window.scrollTo(0, 0);
+    if (v === "dating" || v === "moord") {
+      setTaken([]);
+      void loadTaken(v);
+    }
   }
 
   function pickTeam(t: number) {
@@ -88,19 +118,68 @@ export default function Page() {
   }
 
   const game = view === "dating" || view === "moord" ? view : null;
+  const shared = share === "ok";
   const key = game && level ? `${game}-${level}` : "";
-  const deck = game && level && team ? teamDeck(game, level, team) : [];
-  const left = deck.filter((i) => !(used[key] ?? []).includes(i));
 
-  function draw() {
-    if (!left.length) return;
-    const pick = left[Math.floor(Math.random() * left.length)];
+  /** Kort som går att dra. Delat läge: alla kort som inget lag har dragit. Annars lagets egen fjärdedel. */
+  function available(g: Game, l: Level, rows = taken) {
+    if (shared) {
+      const gone = new Set(rows.filter((r) => r.niva === l).map((r) => r.kort));
+      return Array.from({ length: deckSize(g, l) }, (_, i) => i).filter((i) => !gone.has(i));
+    }
+    const k = `${g}-${l}`;
+    return teamDeck(g, l, team ?? 1).filter((i) => !(used[k] ?? []).includes(i));
+  }
+  const left = game && level ? available(game, level) : [];
+
+  function show(pick: number) {
     setUsed((u) => ({ ...u, [key]: [...(u[key] ?? []), pick] }));
     setCard(pick);
     setShown(false);
   }
 
-  function reshuffle() {
+  async function draw() {
+    if (!game || !level || !team || busy) return;
+    if (!db || !shared) {
+      if (left.length) show(left[Math.floor(Math.random() * left.length)]);
+      return;
+    }
+    setBusy(true);
+    try {
+      let rows = (await loadTaken(game)) ?? taken;
+      // Två telefoner kan råka välja samma kort samtidigt. Databasen stoppar det andra, och då drar vi om.
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const free = available(game, level, rows);
+        if (!free.length) return;
+        const pick = free[Math.floor(Math.random() * free.length)];
+        const { error } = await db.from(TABLE).insert({ spel: game, niva: level, kort: pick, lag: team });
+        if (!error) {
+          setTaken([...rows, { niva: level, kort: pick }]);
+          show(pick);
+          return;
+        }
+        if (isDuplicate(error)) {
+          rows = [...rows, { niva: level, kort: pick }];
+          continue;
+        }
+        setShare(isMissingTable(error) ? "nosql" : "error");
+        // Ingen kontakt med databasen: dra ur lagets egen hög så att spelet kan fortsätta.
+        const own = teamDeck(game, level, team).filter((i) => !(used[key] ?? []).includes(i));
+        if (own.length) show(own[Math.floor(Math.random() * own.length)]);
+        return;
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function reshuffle() {
+    if (!game || !level) return;
+    if (db && shared) {
+      const { error } = await db.from(TABLE).delete().eq("spel", game).eq("niva", level);
+      if (error) setShare(isMissingTable(error) ? "nosql" : "error");
+      await loadTaken(game);
+    }
     setUsed((u) => ({ ...u, [key]: [] }));
     setCard(null);
     setShown(false);
@@ -157,6 +236,18 @@ export default function Page() {
             </div>
           </section>
 
+          {share === "nosql" && (
+            <p className="mt-4 rounded-2xl bg-wine2 p-4 text-sm font-bold text-white">
+              Delningen mellan telefonerna är inte igång: SQL-filen 01-dragna-kort.sql är inte körd i Supabase. Appen
+              fungerar ändå, men lagen ser inte varandras kort.
+            </p>
+          )}
+          {share === "error" && (
+            <p className="mt-4 rounded-2xl bg-wine2 p-4 text-sm font-bold text-white">
+              Ingen kontakt med databasen just nu. Korten dras ur lagets egen hög tills vidare.
+            </p>
+          )}
+
           <section className={`mt-5 transition ${team ? "" : "pointer-events-none opacity-40"}`}>
             <h2 className="font-display text-xl text-gold">2. Välj spel</h2>
             <div className="mt-3 grid gap-3">
@@ -177,7 +268,16 @@ export default function Page() {
             </div>
           </section>
 
-          <div className="mt-6 grid grid-cols-2 gap-3">
+          <button
+            onClick={() => go("watch")}
+            disabled={!team}
+            className="mt-6 rounded-3xl border-2 border-gold bg-navy2 px-5 py-4 text-left disabled:opacity-40"
+          >
+            <span className="font-display text-2xl text-gold">Se de andra lagens kort</span>
+            <span className="mt-0.5 block text-sm font-bold text-cream/80">För er som tittar på och dömer</span>
+          </button>
+
+          <div className="mt-3 grid grid-cols-2 gap-3">
             <button onClick={() => go("questions")} className="rounded-2xl bg-white/10 px-3 py-4 font-display text-lg text-cream active:bg-white/20">
               Dejtarens frågor
             </button>
@@ -201,8 +301,7 @@ export default function Page() {
           <div className="mt-5 grid gap-3">
             {LEVELS.filter((l) => deckSize(game, l.key) > 0).map((l) => {
               const s = LEVEL_STYLE[l.key];
-              const k = `${game}-${l.key}`;
-              const n = teamDeck(game, l.key, team!).filter((i) => !(used[k] ?? []).includes(i)).length;
+              const n = available(game, l.key).length;
               return (
                 <button
                   key={l.key}
@@ -238,6 +337,8 @@ export default function Page() {
           left={left.length}
           onShow={() => setShown(true)}
           onHide={() => setShown(false)}
+          busy={busy}
+          shared={shared}
           onDraw={draw}
           onReshuffle={reshuffle}
         />
@@ -279,6 +380,7 @@ export default function Page() {
       {view === "rules" && <Rules />}
       {view === "score" && <Score scores={scores} setScores={setScores} sjoelen={sjoelen} setSjoelen={setSjoelen} />}
       {view === "invite" && <Invite />}
+      {view === "watch" && <Watch team={team ?? 0} share={share} />}
     </main>
   );
 }
@@ -290,6 +392,8 @@ function CardScreen(p: {
   card: number | null;
   shown: boolean;
   left: number;
+  busy: boolean;
+  shared: boolean;
   onShow: () => void;
   onHide: () => void;
   onDraw: () => void;
@@ -309,7 +413,7 @@ function CardScreen(p: {
         </span>
       </div>
       <p className="mt-1 text-sm font-bold text-cream/70">
-        Lag {p.team} · {p.left} kort kvar i högen
+        Lag {p.team} · {p.left} kort kvar i högen{p.shared ? " · delas med de andra lagen" : ""}
       </p>
 
       <div className="mt-5 flex min-h-[23rem] flex-col">
@@ -322,7 +426,7 @@ function CardScreen(p: {
                   : "Bara den första i kedjan får se kortet."}
               </p>
             ) : (
-              <p className="text-cream/80">Den här högen är slut för ert lag. Byt svårighetsgrad eller blanda om.</p>
+              <p className="text-cream/80">Den här högen är slut. Byt svårighetsgrad eller blanda om.</p>
             )}
           </div>
         )}
@@ -398,9 +502,10 @@ function CardScreen(p: {
         {p.left > 0 ? (
           <button
             onClick={p.onDraw}
+            disabled={p.busy}
             className="rounded-3xl bg-gold py-4 font-display text-2xl text-navy shadow-[0_5px_0_#7a1736] active:translate-y-1 active:shadow-none"
           >
-            {p.card === null ? "Dra kort" : "Dra nästa kort"}
+            {p.busy ? "Drar …" : p.card === null ? "Dra kort" : "Dra nästa kort"}
           </button>
         ) : (
           <button onClick={p.onReshuffle} className="rounded-3xl bg-wine2 py-4 font-display text-xl text-white active:opacity-80">
@@ -619,6 +724,109 @@ function Invite() {
           <li>Välj ”Lägg till på startskärmen” eller ”Installera app”.</li>
         </ol>
       </section>
+    </>
+  );
+}
+
+/** Visar vad de andra lagen har dragit, så att publiken kan följa med och döma. */
+function Watch(p: { team: number; share: Share }) {
+  const [game, setGame] = useState<Game>("moord");
+  const [rows, setRows] = useState<Drawn[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!db || p.share !== "ok") return;
+    let alive = true;
+    async function load() {
+      const { data, error } = await db!.from(TABLE).select("spel,niva,kort,lag,skapad").order("skapad", { ascending: false }).limit(60);
+      if (!alive) return;
+      setFailed(!!error);
+      if (!error) setRows((data ?? []) as Drawn[]);
+      setNow(Date.now());
+    }
+    void load();
+    const id = setInterval(load, 3000);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+  }, [p.share]);
+
+  const tab = (g: Game) =>
+    `flex-1 rounded-2xl py-3 font-display text-lg ${game === g ? "bg-gold text-navy" : "bg-white/10 text-cream"}`;
+
+  return (
+    <>
+      <h1 className="font-display text-4xl text-gold">De andras kort</h1>
+      <p className="mt-1 text-sm text-cream/80">
+        Ni är lag {p.team}. Ert eget kort visas aldrig här. Sidan uppdateras av sig själv.
+      </p>
+
+      {p.share !== "ok" ? (
+        <p className="mt-5 rounded-3xl bg-wine2 p-5 font-bold text-white">
+          {p.share === "off" && "Delningen mellan telefonerna är inte inkopplad ännu. Visa telefonen för de andra lagen i stället."}
+          {p.share === "nosql" && "SQL-filen 01-dragna-kort.sql är inte körd i Supabase, så korten kan inte delas ännu."}
+          {p.share === "error" && "Ingen kontakt med databasen just nu. Försök igen om en stund."}
+          {p.share === "checking" && "Kopplar upp …"}
+        </p>
+      ) : (
+        <>
+          <div className="mt-4 flex gap-2">
+            <button className={tab("moord")} onClick={() => setGame("moord")}>Het moordspel</button>
+            <button className={tab("dating")} onClick={() => setGame("dating")}>Datingshow</button>
+          </div>
+          {failed && <p className="mt-3 text-sm font-bold text-[#f3a9b8]">Tappade kontakten – försöker igen …</p>}
+          {rows === null && !failed && <p className="mt-5 text-cream/70">Hämtar …</p>}
+
+          {rows !== null &&
+            TEAMS.filter((t) => t !== p.team).map((t) => {
+              // Bara det som dragits den senaste halvtimmen: ett kort i Het moordspel, tre roller i Datingshow.
+              const mine = rows
+                .filter((r) => r.spel === game && r.lag === t && now - new Date(r.skapad).getTime() < 30 * 60 * 1000)
+                .slice(0, game === "moord" ? 1 : 3);
+              return (
+                <section key={t} className="mt-5">
+                  <h2 className="font-display text-2xl text-gold">Lag {t}</h2>
+                  {mine.length === 0 && <p className="mt-1 rounded-2xl bg-white/5 p-4 text-cream/60">Har inte dragit något kort ännu.</p>}
+                  <div className="mt-2 grid gap-2">
+                    {mine.map((r) => {
+                      const lvl = LEVELS.find((l) => l.key === r.niva);
+                      const st = LEVEL_STYLE[r.niva as Level] ?? LEVEL_STYLE.latt;
+                      const mins = Math.max(0, Math.round((now - new Date(r.skapad).getTime()) / 60000));
+                      const d = game === "dating" ? DATING[r.niva as Level]?.[r.kort] : null;
+                      const m = game === "moord" ? MOORD[r.niva as Level]?.[r.kort] : null;
+                      return (
+                        <article key={`${r.niva}-${r.kort}`} className="pop overflow-hidden rounded-3xl bg-cream text-ink">
+                          <div className={`${st.bg} ${st.text} flex justify-between px-4 py-1.5 text-xs font-extrabold uppercase tracking-wider`}>
+                            <span>{lvl?.name} · {lvl?.points} p</span>
+                            <span>{mins === 0 ? "nyss" : `${mins} min sedan`}</span>
+                          </div>
+                          {m && (
+                            <dl className="grid gap-1 p-4">
+                              {([["Vem", m.vem], ["Var", m.var], ["Med vad", m.medVad]] as const).map(([k, v]) => (
+                                <div key={k} className="flex items-baseline gap-3">
+                                  <dt className="w-16 shrink-0 text-[0.65rem] font-extrabold uppercase tracking-widest text-ink/60">{k}</dt>
+                                  <dd className={`font-display text-2xl leading-tight ${st.ink}`}>{v}</dd>
+                                </div>
+                              ))}
+                            </dl>
+                          )}
+                          {d && (
+                            <div className="p-4">
+                              <p className={`font-display text-2xl leading-tight ${st.ink}`}>{d.role}</p>
+                              <p className="mt-2 text-sm font-extrabold text-[#8f1027]">Får inte säga: {d.forbidden.join(" · ")}</p>
+                            </div>
+                          )}
+                        </article>
+                      );
+                    })}
+                  </div>
+                </section>
+              );
+            })}
+        </>
+      )}
     </>
   );
 }
