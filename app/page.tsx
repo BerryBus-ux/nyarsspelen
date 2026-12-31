@@ -4,11 +4,13 @@ import { useEffect, useState } from "react";
 import { DATING, LEVELS, MOORD, QUESTIONS, type Level } from "@/lib/cards";
 
 type Game = "dating" | "moord";
-type View = "home" | Game | "rules" | "questions";
+type View = "home" | Game | "rules" | "questions" | "score" | "invite";
+type Sjoeler = { name: string; score: number };
 type Used = Record<string, number[]>;
 
 const TEAMS = [1, 2, 3, 4];
 const STORE = "nyarsspelen-v1";
+const SITE = "nyarsspelen-khaki.vercel.app";
 
 const LEVEL_STYLE: Record<Level, { bg: string; text: string; soft: string; ink: string }> = {
   latt: { bg: "bg-latt", text: "text-white", soft: "bg-[#cfe8df]", ink: "text-[#17604f]" },
@@ -43,15 +45,19 @@ export default function Page() {
   const [card, setCard] = useState<number | null>(null);
   const [shown, setShown] = useState(false);
   const [question, setQuestion] = useState<string | null>(null);
+  const [scores, setScores] = useState<number[]>(TEAMS.map(() => 0));
+  const [sjoelen, setSjoelen] = useState<Sjoeler[]>([]);
 
   // Läs sparat lag och dragna kort från telefonen (finns kvar om sidan laddas om).
   useEffect(() => {
     try {
       const raw = localStorage.getItem(STORE);
       if (raw) {
-        const s = JSON.parse(raw) as { team?: number; used?: Used };
+        const s = JSON.parse(raw) as { team?: number; used?: Used; scores?: number[]; sjoelen?: Sjoeler[] };
         if (s.team && TEAMS.includes(s.team)) setTeam(s.team);
         if (s.used) setUsed(s.used);
+        if (Array.isArray(s.scores) && s.scores.length === TEAMS.length) setScores(s.scores);
+        if (Array.isArray(s.sjoelen)) setSjoelen(s.sjoelen);
       }
     } catch {
       /* privat läge eller trasig data – börja om från början */
@@ -62,11 +68,11 @@ export default function Page() {
   useEffect(() => {
     if (!ready) return;
     try {
-      localStorage.setItem(STORE, JSON.stringify({ team, used }));
+      localStorage.setItem(STORE, JSON.stringify({ team, used, scores, sjoelen }));
     } catch {
       /* går inte att spara – appen fungerar ändå tills sidan laddas om */
     }
-  }, [ready, team, used]);
+  }, [ready, team, used, scores, sjoelen]);
 
   function go(v: View) {
     setView(v);
@@ -178,6 +184,12 @@ export default function Page() {
             <button onClick={() => go("rules")} className="rounded-2xl bg-white/10 px-3 py-4 font-display text-lg text-cream active:bg-white/20">
               Regler
             </button>
+            <button onClick={() => go("score")} className="rounded-2xl bg-white/10 px-3 py-4 font-display text-lg text-cream active:bg-white/20">
+              Poängtavla
+            </button>
+            <button onClick={() => go("invite")} className="rounded-2xl bg-white/10 px-3 py-4 font-display text-lg text-cream active:bg-white/20">
+              QR-kod
+            </button>
           </div>
         </>
       )}
@@ -265,6 +277,8 @@ export default function Page() {
       )}
 
       {view === "rules" && <Rules />}
+      {view === "score" && <Score scores={scores} setScores={setScores} sjoelen={sjoelen} setSjoelen={setSjoelen} />}
+      {view === "invite" && <Invite />}
     </main>
   );
 }
@@ -373,6 +387,8 @@ function CardScreen(p: {
         )}
       </div>
 
+      {p.game === "moord" && p.card !== null && <Timer key={p.card} />}
+
       <div className="mt-5 grid gap-3">
         {p.card !== null && p.shown && (
           <button onClick={p.onHide} className="rounded-2xl bg-white/10 py-3 font-display text-xl text-cream active:bg-white/20">
@@ -458,6 +474,150 @@ function Rules() {
           <li>De andra lagen dömer, och ”nästan rätt” räknas.</li>
           <li>Börja med de lätta korten första varvet.</li>
         </ul>
+      </section>
+    </>
+  );
+}
+
+/** Nedräkning på en minut för charaderna i Het moordspel. */
+function Timer() {
+  const [left, setLeft] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (left === null || left <= 0) return;
+    const id = setTimeout(() => {
+      if (left === 1) navigator.vibrate?.([300, 120, 300]);
+      setLeft(left - 1);
+    }, 1000);
+    return () => clearTimeout(id);
+  }, [left]);
+
+  if (left === null)
+    return (
+      <button onClick={() => setLeft(60)} className="mt-4 w-full rounded-2xl border border-gold/50 py-3 font-display text-xl text-gold active:bg-white/10">
+        Starta klockan · 1 minut
+      </button>
+    );
+
+  const done = left <= 0;
+  return (
+    <button
+      onClick={() => setLeft(60)}
+      className={`mt-4 flex w-full items-center justify-between rounded-2xl px-5 py-3 ${done ? "bg-wine2 text-white" : "bg-white/10 text-cream"}`}
+    >
+      <span className="font-display text-4xl tabular-nums">{done ? "Tiden är ute!" : `0:${String(left).padStart(2, "0")}`}</span>
+      <span className="text-sm font-bold opacity-80">{done ? "Nästa på tur" : "Tryck för att börja om"}</span>
+    </button>
+  );
+}
+
+function Score(p: {
+  scores: number[];
+  setScores: (s: number[]) => void;
+  sjoelen: Sjoeler[];
+  setSjoelen: (s: Sjoeler[]) => void;
+}) {
+  const [name, setName] = useState("");
+  const [pts, setPts] = useState("");
+  const [sure, setSure] = useState(false);
+  const best = Math.max(...p.scores);
+  const add = (i: number, d: number) => p.setScores(p.scores.map((v, j) => (j === i ? Math.max(0, v + d) : v)));
+  const ranked = [...p.sjoelen].sort((a, b) => b.score - a.score);
+
+  function save() {
+    const n = name.trim();
+    const v = parseInt(pts, 10);
+    if (!n || Number.isNaN(v) || v < 0) return;
+    const old = p.sjoelen.find((x) => x.name.toLowerCase() === n.toLowerCase());
+    // Två försök var – det bästa räknas.
+    const rest = p.sjoelen.filter((x) => x !== old);
+    p.setSjoelen([...rest, { name: old?.name ?? n, score: Math.max(old?.score ?? 0, v) }]);
+    setName("");
+    setPts("");
+  }
+
+  return (
+    <>
+      <h1 className="font-display text-4xl text-gold">Poängtavla</h1>
+      <p className="mt-1 text-sm text-cream/80">Poängen sparas bara i den här telefonen. Låt en person föra protokoll.</p>
+
+      <div className="mt-4 grid gap-3">
+        {p.scores.map((v, i) => (
+          <div key={i} className={`rounded-3xl p-4 ${v === best && best > 0 ? "bg-gold text-navy" : "bg-cream text-ink"}`}>
+            <div className="flex items-center justify-between">
+              <span className="font-display text-2xl">Lag {i + 1}</span>
+              <span className="font-display text-5xl tabular-nums">{v}</span>
+            </div>
+            <div className="mt-2 grid grid-cols-5 gap-2">
+              {[-1, 1, 2, 3, 4].map((d) => (
+                <button key={d} onClick={() => add(i, d)} className="rounded-xl bg-navy2 py-2 font-display text-xl text-cream active:opacity-70">
+                  {d > 0 ? `+${d}` : "−1"}
+                </button>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <section className="mt-6 rounded-3xl border border-gold/40 bg-white/5 p-4">
+        <h2 className="font-display text-2xl text-gold">Sjoelen</h2>
+        <p className="mt-1 text-sm text-cream/80">Skriv namn och puckpoäng. Vid ett andra försök sparas det bästa.</p>
+        <div className="mt-3 flex gap-2">
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Namn" aria-label="Namn"
+            className="min-w-0 flex-1 rounded-xl bg-cream px-3 py-3 text-base font-bold text-ink placeholder:text-ink/40" />
+          <input value={pts} onChange={(e) => setPts(e.target.value.replace(/\D/g, ""))} inputMode="numeric" placeholder="Poäng" aria-label="Poäng"
+            className="w-20 rounded-xl bg-cream px-3 py-3 text-base font-bold text-ink placeholder:text-ink/40" />
+          <button onClick={save} className="rounded-xl bg-gold px-4 font-display text-xl text-navy active:opacity-80">+</button>
+        </div>
+        <ol className="mt-3 grid gap-2">
+          {ranked.map((x, i) => (
+            <li key={x.name} className="flex items-center gap-3 rounded-xl bg-white/10 px-3 py-2">
+              <span className={`grid h-7 w-7 place-items-center rounded-full font-display ${i === 0 ? "bg-gold text-navy" : "bg-navy2 text-cream"}`}>{i + 1}</span>
+              <span className="flex-1 font-bold">{x.name}</span>
+              <span className="font-display text-xl tabular-nums">{x.score}</span>
+              <button onClick={() => p.setSjoelen(p.sjoelen.filter((y) => y.name !== x.name))} aria-label={`Ta bort ${x.name}`} className="px-1 text-cream/50">✕</button>
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      <button
+        onClick={() => {
+          if (!sure) return setSure(true);
+          p.setScores(p.scores.map(() => 0));
+          p.setSjoelen([]);
+          setSure(false);
+        }}
+        className={`mt-6 rounded-2xl py-3 text-sm font-extrabold ${sure ? "bg-wine2 text-white" : "bg-white/10 text-cream/70"}`}
+      >
+        {sure ? "Tryck igen för att nollställa allt" : "Nollställ poängtavlan"}
+      </button>
+    </>
+  );
+}
+
+function Invite() {
+  return (
+    <>
+      <h1 className="font-display text-4xl text-gold">Skanna och spela</h1>
+      <p className="mt-1 text-sm text-cream/80">Öppna kameran och rikta den mot koden.</p>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src="/qr.svg" alt={`QR-kod till ${SITE}`} className="mt-4 w-full rounded-3xl" />
+      <p className="mt-3 text-center font-display text-xl text-cream">{SITE}</p>
+
+      <section className="mt-6 rounded-3xl bg-cream p-5 text-ink">
+        <h2 className="font-display text-2xl text-wine">Lägg appen på hemskärmen</h2>
+        <p className="mt-3 font-extrabold">iPhone (Safari)</p>
+        <ol className="mt-1 list-decimal space-y-1 pl-5 text-[0.95rem]">
+          <li>Tryck på dela-knappen (fyrkanten med en pil uppåt).</li>
+          <li>Välj ”Lägg till på hemskärmen”.</li>
+          <li>Tryck på ”Lägg till”.</li>
+        </ol>
+        <p className="mt-4 font-extrabold">Android (Chrome)</p>
+        <ol className="mt-1 list-decimal space-y-1 pl-5 text-[0.95rem]">
+          <li>Tryck på de tre prickarna uppe till höger.</li>
+          <li>Välj ”Lägg till på startskärmen” eller ”Installera app”.</li>
+        </ol>
       </section>
     </>
   );

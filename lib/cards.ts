@@ -848,6 +848,66 @@ export const MOORD: Partial<Record<Level, MoordCard[]>> = {
    "vem": "Tennisspelaren",
    "var": "På tåget",
    "medVad": "En resväska"
+  },
+  {
+   "vem": "Clownen",
+   "var": "I garaget",
+   "medVad": "En cykelpump"
+  },
+  {
+   "vem": "Tandläkaren",
+   "var": "I hallen",
+   "medVad": "En sko"
+  },
+  {
+   "vem": "Brandmannen",
+   "var": "På balkongen",
+   "medVad": "En blomkruka"
+  },
+  {
+   "vem": "Kocken",
+   "var": "I tvättstugan",
+   "medVad": "Ett strykjärn"
+  },
+  {
+   "vem": "Prinsessan",
+   "var": "I stallet",
+   "medVad": "En hårborste"
+  },
+  {
+   "vem": "Piraten",
+   "var": "I badhuset",
+   "medVad": "En badring"
+  },
+  {
+   "vem": "Brevbäraren",
+   "var": "I rulltrappan",
+   "medVad": "Ett paket"
+  },
+  {
+   "vem": "Sångaren",
+   "var": "På scenen",
+   "medVad": "En mikrofon"
+  },
+  {
+   "vem": "Golfaren",
+   "var": "På ängen",
+   "medVad": "En golfklubba"
+  },
+  {
+   "vem": "Städaren",
+   "var": "I klassrummet",
+   "medVad": "En mopp"
+  },
+  {
+   "vem": "Busschauffören",
+   "var": "På bron",
+   "medVad": "En ratt"
+  },
+  {
+   "vem": "Dykaren",
+   "var": "I poolen",
+   "medVad": "En simfena"
   }
  ],
  "mellan": [
@@ -910,6 +970,66 @@ export const MOORD: Partial<Record<Level, MoordCard[]>> = {
    "vem": "Bagaren",
    "var": "På gymmet",
    "medVad": "En ballong"
+  },
+  {
+   "vem": "Riddaren",
+   "var": "I lekparken",
+   "medVad": "Ett träsvärd"
+  },
+  {
+   "vem": "Bonden",
+   "var": "På flygplatsen",
+   "medVad": "En höna"
+  },
+  {
+   "vem": "Tomten",
+   "var": "I öknen",
+   "medVad": "En solstol"
+  },
+  {
+   "vem": "Häxan",
+   "var": "I godisaffären",
+   "medVad": "En klubba"
+  },
+  {
+   "vem": "Astronauten",
+   "var": "I ladugården",
+   "medVad": "En mjölkhink"
+  },
+  {
+   "vem": "Ninjan",
+   "var": "På museet",
+   "medVad": "En ätpinne"
+  },
+  {
+   "vem": "Kungen",
+   "var": "I tunnelbanan",
+   "medVad": "En krona"
+  },
+  {
+   "vem": "Sjörövaren",
+   "var": "I trädkojan",
+   "medVad": "En kikare"
+  },
+  {
+   "vem": "Detektiven",
+   "var": "På tivolit",
+   "medVad": "En sockervadd"
+  },
+  {
+   "vem": "Boxaren",
+   "var": "I blomsteraffären",
+   "medVad": "En blombukett"
+  },
+  {
+   "vem": "Surfaren",
+   "var": "På isen",
+   "medVad": "En surfbräda"
+  },
+  {
+   "vem": "Jonglören",
+   "var": "På torget",
+   "medVad": "Tre apelsiner"
   }
  ],
  "svar": [
