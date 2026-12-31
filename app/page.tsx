@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { DATING, LEVELS, MOORD, QUESTIONS, type Level } from "@/lib/cards";
-import { db, isDuplicate, isMissingTable, TABLE, type Drawn } from "@/lib/db";
+import { cardKey, db, isDuplicate, isMissingTable, T, TABLE, type Drawn, type Player, type Point, type SjoelRow } from "@/lib/db";
 
 type Game = "dating" | "moord";
 type View = "home" | Game | "rules" | "questions" | "score" | "invite" | "watch";
@@ -53,6 +53,42 @@ export default function Page() {
   const [share, setShare] = useState<Share>(db ? "checking" : "off");
   const [taken, setTaken] = useState<{ niva: string; kort: number }[]>([]);
   const [busy, setBusy] = useState(false);
+  /** null = inte kontrollerat, false = SQL-fil 02 är inte körd, true = lag, spelare och poäng delas */
+  const [v2, setV2] = useState<boolean | null>(null);
+  const [teamNames, setTeamNames] = useState<Record<number, string>>({});
+  const [players, setPlayers] = useState<Player[]>([]);
+  const [points, setPoints] = useState<Point[]>([]);
+  const [sjoelRows, setSjoelRows] = useState<SjoelRow[]>([]);
+  const [who, setWho] = useState<string | null>(null);
+  const [cardWho, setCardWho] = useState<string | null>(null);
+
+  /** Hämtar lag, spelare, poäng och Sjoelen-resultat som alla telefoner delar. */
+  const refresh = useCallback(async () => {
+    if (!db) return;
+    const [l, sp, po, sj] = await Promise.all([
+      db.from(T.lag).select("lag,namn"),
+      db.from(T.spelare).select("id,lag,namn,joker").order("id"),
+      db.from(T.poang).select("id,lag,poang,spel,notering,kalla").order("id"),
+      db.from(T.sjoelen).select("id,namn,lag,poang").order("id"),
+    ]);
+    const err = l.error ?? sp.error ?? po.error ?? sj.error;
+    if (err) {
+      if (isMissingTable(err)) setV2(false);
+      return;
+    }
+    setTeamNames(Object.fromEntries((l.data ?? []).map((r) => [r.lag as number, r.namn as string])));
+    setPlayers((sp.data ?? []) as Player[]);
+    setPoints((po.data ?? []) as Point[]);
+    setSjoelRows((sj.data ?? []) as SjoelRow[]);
+    setV2(true);
+  }, []);
+
+  useEffect(() => {
+    if (share !== "ok") return;
+    void refresh();
+    const id = setInterval(refresh, 5000);
+    return () => clearInterval(id);
+  }, [share, refresh]);
 
   // Finns den delade tabellen? Avgör om korten delas mellan telefonerna.
   useEffect(() => {
@@ -133,6 +169,8 @@ export default function Page() {
   const left = game && level ? available(game, level) : [];
 
   function show(pick: number) {
+    setCardWho(who);
+    setWho(null);
     setUsed((u) => ({ ...u, [key]: [...(u[key] ?? []), pick] }));
     setCard(pick);
     setShown(false);
@@ -152,7 +190,7 @@ export default function Page() {
         const free = available(game, level, rows);
         if (!free.length) return;
         const pick = free[Math.floor(Math.random() * free.length)];
-        const { error } = await db.from(TABLE).insert({ spel: game, niva: level, kort: pick, lag: team });
+        const { error } = await db.from(TABLE).insert({ spel: game, niva: level, kort: pick, lag: team, ...(v2 && who ? { spelare: who } : {}) });
         if (!error) {
           setTaken([...rows, { niva: level, kort: pick }]);
           show(pick);
@@ -186,6 +224,8 @@ export default function Page() {
   }
 
   function chooseLevel(l: Level | null) {
+    setWho(null);
+    setCardWho(null);
     setLevel(l);
     setCard(null);
     setShown(false);
@@ -231,10 +271,21 @@ export default function Page() {
                   }`}
                 >
                   {t}
+                  {teamNames[t] && <span className="block truncate px-1 font-sans text-[0.65rem] font-extrabold leading-tight">{teamNames[t]}</span>}
                 </button>
               ))}
             </div>
           </section>
+
+          {team && shared && v2 && (
+            <TeamPanel key={team} team={team} name={teamNames[team] ?? ""} members={players.filter((x) => x.lag === team)} refresh={refresh} />
+          )}
+          {shared && v2 === false && (
+            <p className="mt-4 rounded-2xl bg-wine2 p-4 text-sm font-bold text-white">
+              Lagnamn, spelare och gemensam poängtavla är inte igång: SQL-filen 02-lag-spelare-poang.sql är inte körd i
+              Supabase. Korten delas ändå mellan telefonerna.
+            </p>
+          )}
 
           {share === "nosql" && (
             <p className="mt-4 rounded-2xl bg-wine2 p-4 text-sm font-bold text-white">
@@ -339,6 +390,10 @@ export default function Page() {
           onHide={() => setShown(false)}
           busy={busy}
           shared={shared}
+          members={shared && v2 ? players.filter((x) => x.lag === team) : []}
+          who={who}
+          cardWho={cardWho}
+          setWho={setWho}
           onDraw={draw}
           onReshuffle={reshuffle}
         />
@@ -378,9 +433,14 @@ export default function Page() {
       )}
 
       {view === "rules" && <Rules />}
-      {view === "score" && <Score scores={scores} setScores={setScores} sjoelen={sjoelen} setSjoelen={setSjoelen} />}
+      {view === "score" &&
+        (shared && v2 ? (
+          <SharedScore teamNames={teamNames} players={players} points={points} sjoelRows={sjoelRows} refresh={refresh} />
+        ) : (
+          <Score scores={scores} setScores={setScores} sjoelen={sjoelen} setSjoelen={setSjoelen} />
+        ))}
       {view === "invite" && <Invite />}
-      {view === "watch" && <Watch team={team ?? 0} share={share} />}
+      {view === "watch" && <Watch team={team ?? 0} share={share} v2={!!v2} points={points} teamNames={teamNames} refresh={refresh} />}
     </main>
   );
 }
@@ -394,6 +454,10 @@ function CardScreen(p: {
   left: number;
   busy: boolean;
   shared: boolean;
+  members: Player[];
+  who: string | null;
+  cardWho: string | null;
+  setWho: (n: string | null) => void;
   onShow: () => void;
   onHide: () => void;
   onDraw: () => void;
@@ -415,6 +479,27 @@ function CardScreen(p: {
       <p className="mt-1 text-sm font-bold text-cream/70">
         Lag {p.team} · {p.left} kort kvar i högen{p.shared ? " · delas med de andra lagen" : ""}
       </p>
+
+      {p.members.length > 0 && p.left > 0 && (
+        <div className="mt-4">
+          <p className="text-sm font-extrabold text-gold">
+            {p.game === "dating" ? "Vem ska ha nästa roll?" : "Vem börjar kedjan?"}
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {p.members.map((m) => (
+              <button
+                key={m.id}
+                onClick={() => p.setWho(p.who === m.namn ? null : m.namn)}
+                aria-pressed={p.who === m.namn}
+                className={`rounded-full px-4 py-2 font-extrabold ${p.who === m.namn ? "bg-gold text-navy" : "bg-white/10 text-cream"}`}
+              >
+                {m.namn}
+                {m.joker ? " ★" : ""}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="mt-5 flex min-h-[23rem] flex-col">
         {p.card === null && (
@@ -438,9 +523,13 @@ function CardScreen(p: {
             className="pop flex flex-1 flex-col items-center justify-center rounded-3xl bg-navy2 p-6 text-center shadow-[inset_0_0_0_3px_#f2c14e]"
           >
             <span className="font-display text-5xl text-gold">★</span>
-            <span className="mt-3 font-display text-2xl text-cream">Kortet är draget</span>
+            <span className="mt-3 font-display text-2xl text-cream">{p.cardWho ? `Kort till ${p.cardWho}` : "Kortet är draget"}</span>
             <span className="mt-2 text-sm text-cream/80">
-              {p.game === "dating" ? "Ge telefonen till den som ska spela rollen." : "Ge telefonen till den första i kedjan."}
+              {p.cardWho
+                ? `Ge telefonen till ${p.cardWho}.`
+                : p.game === "dating"
+                  ? "Ge telefonen till den som ska spela rollen."
+                  : "Ge telefonen till den första i kedjan."}
             </span>
             <span className="mt-5 rounded-full bg-gold px-5 py-2 font-extrabold text-navy">Tryck för att visa</span>
           </button>
@@ -505,7 +594,7 @@ function CardScreen(p: {
             disabled={p.busy}
             className="rounded-3xl bg-gold py-4 font-display text-2xl text-navy shadow-[0_5px_0_#7a1736] active:translate-y-1 active:shadow-none"
           >
-            {p.busy ? "Drar …" : p.card === null ? "Dra kort" : "Dra nästa kort"}
+            {p.busy ? "Drar …" : p.who ? `Dra kort åt ${p.who}` : p.card === null ? "Dra kort" : "Dra nästa kort"}
           </button>
         ) : (
           <button onClick={p.onReshuffle} className="rounded-3xl bg-wine2 py-4 font-display text-xl text-white active:opacity-80">
@@ -729,7 +818,7 @@ function Invite() {
 }
 
 /** Visar vad de andra lagen har dragit, så att publiken kan följa med och döma. */
-function Watch(p: { team: number; share: Share }) {
+function Watch(p: { team: number; share: Share; v2: boolean; points: Point[]; teamNames: Record<number, string>; refresh: () => Promise<void> }) {
   const [game, setGame] = useState<Game>("moord");
   const [rows, setRows] = useState<Drawn[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -739,10 +828,10 @@ function Watch(p: { team: number; share: Share }) {
     if (!db || p.share !== "ok") return;
     let alive = true;
     async function load() {
-      const { data, error } = await db!.from(TABLE).select("spel,niva,kort,lag,skapad").order("skapad", { ascending: false }).limit(60);
+      const { data, error } = await db!.from(TABLE).select(p.v2 ? "spel,niva,kort,lag,skapad,spelare" : "spel,niva,kort,lag,skapad").order("skapad", { ascending: false }).limit(60);
       if (!alive) return;
       setFailed(!!error);
-      if (!error) setRows((data ?? []) as Drawn[]);
+      if (!error) setRows((data ?? []) as unknown as Drawn[]);
       setNow(Date.now());
     }
     void load();
@@ -751,7 +840,7 @@ function Watch(p: { team: number; share: Share }) {
       alive = false;
       clearInterval(id);
     };
-  }, [p.share]);
+  }, [p.share, p.v2]);
 
   const tab = (g: Game) =>
     `flex-1 rounded-2xl py-3 font-display text-lg ${game === g ? "bg-gold text-navy" : "bg-white/10 text-cream"}`;
@@ -787,7 +876,7 @@ function Watch(p: { team: number; share: Share }) {
                 .slice(0, game === "moord" ? 1 : 3);
               return (
                 <section key={t} className="mt-5">
-                  <h2 className="font-display text-2xl text-gold">Lag {t}</h2>
+                  <h2 className="font-display text-2xl text-gold">Lag {t}{p.teamNames[t] ? ` · ${p.teamNames[t]}` : ""}</h2>
                   {mine.length === 0 && <p className="mt-1 rounded-2xl bg-white/5 p-4 text-cream/60">Har inte dragit något kort ännu.</p>}
                   <div className="mt-2 grid gap-2">
                     {mine.map((r) => {
@@ -799,7 +888,7 @@ function Watch(p: { team: number; share: Share }) {
                       return (
                         <article key={`${r.niva}-${r.kort}`} className="pop overflow-hidden rounded-3xl bg-cream text-ink">
                           <div className={`${st.bg} ${st.text} flex justify-between px-4 py-1.5 text-xs font-extrabold uppercase tracking-wider`}>
-                            <span>{lvl?.name} · {lvl?.points} p</span>
+                            <span>{r.spelare ? `${r.spelare} · ` : ""}{lvl?.name} · {lvl?.points} p</span>
                             <span>{mins === 0 ? "nyss" : `${mins} min sedan`}</span>
                           </div>
                           {m && (
@@ -818,6 +907,9 @@ function Watch(p: { team: number; share: Share }) {
                               <p className="mt-2 text-sm font-extrabold text-[#8f1027]">Får inte säga: {d.forbidden.join(" · ")}</p>
                             </div>
                           )}
+                          {p.v2 && lvl && (
+                            <Judge row={r} value={lvl.points} label={d ? d.role : m ? `${m.vem} · ${m.var} · ${m.medVad}` : ""} points={p.points} refresh={p.refresh} />
+                          )}
                         </article>
                       );
                     })}
@@ -827,6 +919,285 @@ function Watch(p: { team: number; share: Share }) {
             })}
         </>
       )}
+    </>
+  );
+}
+
+/** Lagets namn och spelare. Delas mellan alla telefoner. */
+function TeamPanel(p: { team: number; name: string; members: Player[]; refresh: () => Promise<void> }) {
+  const [name, setName] = useState(p.name);
+  const [edited, setEdited] = useState(false);
+  const [player, setPlayer] = useState("");
+  const [joker, setJoker] = useState(false);
+  const [msg, setMsg] = useState("");
+  const shownName = edited ? name : p.name;
+
+  async function saveName() {
+    const n = name.trim();
+    if (!db || !edited || !n || n === p.name) return setEdited(false);
+    const { error } = await db.from(T.lag).upsert({ lag: p.team, namn: n.slice(0, 40) });
+    setMsg(error ? "Kunde inte spara lagnamnet." : "");
+    await p.refresh();
+    setEdited(false);
+  }
+
+  async function addPlayer() {
+    const n = player.trim();
+    if (!db || !n) return;
+    const { error } = await db.from(T.spelare).insert({ lag: p.team, namn: n.slice(0, 30), joker });
+    setMsg(error ? (isDuplicate(error) ? `${n} finns redan i laget.` : "Kunde inte lägga till spelaren.") : "");
+    if (!error) {
+      setPlayer("");
+      setJoker(false);
+    }
+    await p.refresh();
+  }
+
+  async function remove(id: number) {
+    if (!db) return;
+    await db.from(T.spelare).delete().eq("id", id);
+    await p.refresh();
+  }
+
+  const field = "min-w-0 rounded-xl bg-cream px-3 py-3 text-base font-bold text-ink placeholder:text-ink/40";
+  return (
+    <section className="mt-4 rounded-3xl border border-gold/40 bg-white/5 p-4">
+      <h2 className="font-display text-xl text-gold">Lag {p.team}</h2>
+      <input
+        value={shownName}
+        onChange={(e) => {
+          setEdited(true);
+          setName(e.target.value);
+        }}
+        onBlur={saveName}
+        onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+        placeholder="Lagets namn"
+        aria-label="Lagets namn"
+        maxLength={40}
+        className={`${field} mt-2 w-full`}
+      />
+      <div className="mt-3 flex flex-wrap gap-2">
+        {p.members.map((m) => (
+          <span key={m.id} className="flex items-center gap-1 rounded-full bg-cream/15 py-1 pl-3 pr-1 font-bold">
+            {m.namn}
+            {m.joker ? " ★" : ""}
+            <button onClick={() => remove(m.id)} aria-label={`Ta bort ${m.namn}`} className="grid h-7 w-7 place-items-center rounded-full text-cream/60">
+              ✕
+            </button>
+          </span>
+        ))}
+        {p.members.length === 0 && <span className="text-sm text-cream/70">Lägg till alla i laget, så kan ni välja vem som får varje kort.</span>}
+      </div>
+      <div className="mt-3 flex gap-2">
+        <input
+          value={player}
+          onChange={(e) => setPlayer(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && addPlayer()}
+          placeholder="Spelarens namn"
+          aria-label="Spelarens namn"
+          maxLength={30}
+          className={`${field} flex-1`}
+        />
+        <button onClick={addPlayer} className="rounded-xl bg-gold px-4 font-display text-lg text-navy active:opacity-80">
+          Lägg till
+        </button>
+      </div>
+      <label className="mt-2 flex items-center gap-2 text-sm font-bold text-cream/80">
+        <input type="checkbox" checked={joker} onChange={(e) => setJoker(e.target.checked)} className="h-5 w-5 accent-[#f2c14e]" />
+        Joker ★ (hoppar in och ut, ger bara bonuspoäng)
+      </label>
+      {msg && <p className="mt-2 text-sm font-bold text-[#f3a9b8]">{msg}</p>}
+    </section>
+  );
+}
+
+/** Domarknappar under ett kort på tittarsidan. Poängen hamnar direkt på den gemensamma tavlan. */
+function Judge(p: { row: Drawn; value: number; label: string; points: Point[]; refresh: () => Promise<void> }) {
+  const [parts, setParts] = useState<boolean[]>([false, false, false]);
+  const [busy, setBusy] = useState(false);
+  const key = cardKey(p.row);
+  const done = p.points.find((x) => x.kalla === key);
+
+  async function give(n: number) {
+    if (!db || busy) return;
+    setBusy(true);
+    // "kalla" är unik i databasen: trycker två domare samtidigt räknas bara den första.
+    await db.from(T.poang).insert({ lag: p.row.lag, poang: n, spel: p.row.spel, notering: `${p.row.spelare ? p.row.spelare + ": " : ""}${p.label}`.slice(0, 200), kalla: key });
+    await p.refresh();
+    setBusy(false);
+  }
+
+  async function undo() {
+    if (!db || !done) return;
+    await db.from(T.poang).delete().eq("id", done.id);
+    await p.refresh();
+  }
+
+  if (done)
+    return (
+      <div className="flex items-center justify-between border-t border-ink/10 bg-[#f3e6bf] px-4 py-2">
+        <span className="font-display text-lg text-ink">Dömt: {done.poang > 0 ? `+${done.poang}` : "0"} p</span>
+        <button onClick={undo} className="text-sm font-extrabold text-wine underline">Ångra</button>
+      </div>
+    );
+
+  const btn = "flex-1 rounded-xl py-2.5 font-display text-lg disabled:opacity-50";
+  if (p.row.spel === "dating")
+    return (
+      <div className="flex gap-2 border-t border-ink/10 p-3">
+        <button disabled={busy} onClick={() => give(p.value)} className={`${btn} bg-latt text-white`}>Rätt · +{p.value} p</button>
+        <button disabled={busy} onClick={() => give(0)} className={`${btn} bg-ink/10 text-ink`}>Fel · 0 p</button>
+      </div>
+    );
+
+  const n = parts.filter(Boolean).length * p.value;
+  return (
+    <div className="border-t border-ink/10 p-3">
+      <p className="text-xs font-extrabold uppercase tracking-widest text-ink/60">Vad gissade de rätt?</p>
+      <div className="mt-2 flex gap-2">
+        {["Vem", "Var", "Med vad"].map((l, i) => (
+          <button
+            key={l}
+            aria-pressed={parts[i]}
+            onClick={() => setParts(parts.map((v, j) => (j === i ? !v : v)))}
+            className={`flex-1 rounded-xl py-2 text-sm font-extrabold ${parts[i] ? "bg-latt text-white" : "bg-ink/10 text-ink"}`}
+          >
+            {parts[i] ? "✓ " : ""}{l}
+          </button>
+        ))}
+      </div>
+      <button disabled={busy} onClick={() => give(n)} className={`${btn} mt-2 w-full bg-navy2 text-cream`}>Ge {n} p</button>
+    </div>
+  );
+}
+
+/** Gemensam poängtavla: alla telefoner ser samma siffror. */
+function SharedScore(p: {
+  teamNames: Record<number, string>;
+  players: Player[];
+  points: Point[];
+  sjoelRows: SjoelRow[];
+  refresh: () => Promise<void>;
+}) {
+  const [name, setName] = useState("");
+  const [pts, setPts] = useState("");
+  const [sure, setSure] = useState(false);
+  const total = (t: number) => p.points.filter((x) => x.lag === t).reduce((a, x) => a + x.poang, 0);
+  const part = (t: number, spel: string) => p.points.filter((x) => x.lag === t && x.spel === spel).reduce((a, x) => a + x.poang, 0);
+  const best = Math.max(...TEAMS.map(total));
+
+  async function bonus(t: number, n: number, text: string) {
+    if (!db) return;
+    await db.from(T.poang).insert({ lag: t, poang: n, spel: "bonus", notering: text });
+    await p.refresh();
+  }
+
+  async function saveSjoel() {
+    const n = name.trim();
+    const v = parseInt(pts, 10);
+    if (!db || !n || Number.isNaN(v) || v < 0 || v > 500) return;
+    const known = p.players.find((x) => x.namn.toLowerCase() === n.toLowerCase());
+    await db.from(T.sjoelen).insert({ namn: known?.namn ?? n.slice(0, 30), lag: known?.lag ?? null, poang: v });
+    setName("");
+    setPts("");
+    await p.refresh();
+  }
+
+  // Bästa försöket per spelare.
+  const board = Object.values(
+    p.sjoelRows.reduce<Record<string, { namn: string; lag: number | null; poang: number; tries: number; ids: number[] }>>((acc, r) => {
+      const k = r.namn.toLowerCase();
+      const cur = acc[k];
+      acc[k] = cur
+        ? { ...cur, poang: Math.max(cur.poang, r.poang), tries: cur.tries + 1, ids: [...cur.ids, r.id] }
+        : { namn: r.namn, lag: r.lag, poang: r.poang, tries: 1, ids: [r.id] };
+      return acc;
+    }, {}),
+  ).sort((a, b) => b.poang - a.poang);
+
+  async function resetAll() {
+    if (!sure) return setSure(true);
+    if (!db) return;
+    await Promise.all([
+      db.from(T.poang).delete().gte("id", 0),
+      db.from(T.sjoelen).delete().gte("id", 0),
+      db.from(TABLE).delete().gte("id", 0),
+    ]);
+    setSure(false);
+    await p.refresh();
+  }
+
+  return (
+    <>
+      <h1 className="font-display text-4xl text-gold">Poängtavla</h1>
+      <p className="mt-1 text-sm text-cream/80">Gemensam för alla telefoner. Poängen från domarknapparna hamnar här av sig själva.</p>
+
+      <div className="mt-4 grid gap-3">
+        {TEAMS.map((t) => {
+          const lead = total(t) === best && best > 0;
+          return (
+            <div key={t} className={`rounded-3xl p-4 ${lead ? "bg-gold text-navy" : "bg-cream text-ink"}`}>
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="truncate font-display text-2xl">{p.teamNames[t] || `Lag ${t}`}</p>
+                  <p className="truncate text-xs font-bold opacity-70">
+                    {p.teamNames[t] ? `Lag ${t} · ` : ""}
+                    {p.players.filter((x) => x.lag === t).map((x) => x.namn + (x.joker ? " ★" : "")).join(", ") || "inga spelare inlagda"}
+                  </p>
+                </div>
+                <span className="font-display text-5xl tabular-nums">{total(t)}</span>
+              </div>
+              <p className="mt-1 text-xs font-bold opacity-70">
+                Datingshow {part(t, "dating")} · Het moordspel {part(t, "moord")} · Bonus {part(t, "bonus")}
+              </p>
+              <div className="mt-2 grid grid-cols-4 gap-2">
+                <button onClick={() => bonus(t, -1, "Justering")} className="rounded-xl bg-navy2 py-2 font-display text-lg text-cream active:opacity-70">−1</button>
+                <button onClick={() => bonus(t, 1, "Justering")} className="rounded-xl bg-navy2 py-2 font-display text-lg text-cream active:opacity-70">+1</button>
+                <button onClick={() => bonus(t, 1, "Jokerbonus")} className="col-span-2 rounded-xl bg-wine2 py-2 font-display text-lg text-white active:opacity-70">★ Jokerbonus +1</button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <section className="mt-6 rounded-3xl border border-gold/40 bg-white/5 p-4">
+        <h2 className="font-display text-2xl text-gold">Sjoelen</h2>
+        <p className="mt-1 text-sm text-cream/80">Skriv namn och puckpoäng för varje försök. Listan visar det bästa.</p>
+        <div className="mt-3 flex gap-2">
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Namn" aria-label="Namn" list="spelare" maxLength={30}
+            className="min-w-0 flex-1 rounded-xl bg-cream px-3 py-3 text-base font-bold text-ink placeholder:text-ink/40" />
+          <datalist id="spelare">{p.players.map((x) => <option key={x.id} value={x.namn} />)}</datalist>
+          <input value={pts} onChange={(e) => setPts(e.target.value.replace(/\D/g, "").slice(0, 3))} inputMode="numeric" placeholder="Poäng" aria-label="Poäng"
+            className="w-20 rounded-xl bg-cream px-3 py-3 text-base font-bold text-ink placeholder:text-ink/40" />
+          <button onClick={saveSjoel} className="rounded-xl bg-gold px-4 font-display text-xl text-navy active:opacity-80">+</button>
+        </div>
+        <ol className="mt-3 grid gap-2">
+          {board.map((x, i) => (
+            <li key={x.namn} className="flex items-center gap-3 rounded-xl bg-white/10 px-3 py-2">
+              <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-full font-display ${i === 0 ? "bg-gold text-navy" : "bg-navy2 text-cream"}`}>{i + 1}</span>
+              <span className="min-w-0 flex-1 truncate font-bold">
+                {x.namn}
+                <span className="font-normal text-cream/60"> · {x.lag ? p.teamNames[x.lag] || `Lag ${x.lag}` : "utan lag"} · {x.tries} försök</span>
+              </span>
+              <span className="font-display text-xl tabular-nums">{x.poang}</span>
+              <button
+                onClick={async () => {
+                  await db?.from(T.sjoelen).delete().in("id", x.ids);
+                  await p.refresh();
+                }}
+                aria-label={`Ta bort ${x.namn}`}
+                className="px-1 text-cream/50"
+              >
+                ✕
+              </button>
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      <button onClick={resetAll} className={`mt-6 rounded-2xl py-3 text-sm font-extrabold ${sure ? "bg-wine2 text-white" : "bg-white/10 text-cream/70"}`}>
+        {sure ? "Tryck igen: nollställer poäng, Sjoelen och dragna kort för alla" : "Nollställ kvällen (lag och spelare blir kvar)"}
+      </button>
     </>
   );
 }

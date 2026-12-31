@@ -7,14 +7,29 @@ const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
 export const db: SupabaseClient | null =
   url && key ? createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } }) : null;
 
-export type Drawn = { spel: "dating" | "moord"; niva: string; kort: number; lag: number; skapad: string };
-
 export const TABLE = "nyarsspelen_dragna_kort";
+/** Tabellerna från SQL-fil 02. */
+export const T = {
+  lag: "nyarsspelen_lag",
+  spelare: "nyarsspelen_spelare",
+  poang: "nyarsspelen_poang",
+  sjoelen: "nyarsspelen_sjoelen",
+} as const;
 
-/** Tabellen finns inte: SQL-filen 01 är inte körd i Supabase. */
-export function isMissingTable(err: { code?: string; message?: string } | null) {
+export type Drawn = { spel: "dating" | "moord"; niva: string; kort: number; lag: number; skapad: string; spelare?: string | null };
+export type Player = { id: number; lag: number; namn: string; joker: boolean };
+export type Point = { id: number; lag: number; poang: number; spel: string; notering: string | null; kalla: string | null };
+export type SjoelRow = { id: number; namn: string; lag: number | null; poang: number };
+
+type Err = { code?: string; message?: string } | null;
+
+/** Tabellen eller kolumnen finns inte: en SQL-fil är inte körd i Supabase. */
+export function isMissingTable(err: Err) {
   if (!err) return false;
-  return err.code === "42P01" || err.code === "PGRST205" || /dragna_kort/.test(err.message ?? "") && /not (exist|find)|schema cache/i.test(err.message ?? "");
+  return ["42P01", "42703", "PGRST205", "PGRST204"].includes(err.code ?? "") || /schema cache|does not exist/i.test(err.message ?? "");
 }
 
-export const isDuplicate = (err: { code?: string } | null) => err?.code === "23505";
+export const isDuplicate = (err: Err) => err?.code === "23505";
+
+/** Pekar ut ett draget kort, så att poäng bara kan delas ut en gång för det. */
+export const cardKey = (r: Drawn) => `${r.spel}|${r.niva}|${r.kort}|${r.skapad}`;
