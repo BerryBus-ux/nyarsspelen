@@ -186,6 +186,14 @@ export default function Page() {
     apply(v, null);
   }
 
+  /** Tryck på ditt namn i listan över alla spelare: då väljs både lag och person på en gång. */
+  function iAm(m: Player) {
+    if (m.lag !== team) setUsed({});
+    setTeam(m.lag);
+    setMe(m.namn);
+    go("home");
+  }
+
   function pickTeam(t: number) {
     if (t !== team) {
       setUsed({});
@@ -320,8 +328,8 @@ export default function Page() {
 
           {!team && (
             <button onClick={() => go("team")} className="mb-4 rounded-3xl bg-gold p-5 text-left text-navy shadow-[0_5px_0_#7a1736]">
-              <span className="font-display text-2xl">Börja här: välj ditt lag</span>
-              <span className="block text-sm font-extrabold">Sedan skriver du in vem du är, och så är du med.</span>
+              <span className="font-display text-2xl">Börja här: tryck på ditt namn</span>
+              <span className="block text-sm font-extrabold">Då hamnar du i rätt lag, och så är du med.</span>
             </button>
           )}
           {team && (
@@ -400,6 +408,39 @@ export default function Page() {
         <>
           <h1 className="font-display text-4xl text-gold">Ditt lag</h1>
           <p className="mb-4 mt-1 text-sm text-cream/80">Välj lag, skriv in spelarna och tryck på ditt eget namn.</p>
+          {full && players.length > 0 && (
+            <section className="mb-4 rounded-3xl bg-cream p-4 text-ink">
+              <h2 className="font-display text-2xl text-wine">Vem är du?</h2>
+              <p className="text-sm font-bold text-ink/70">Tryck på ditt namn, så hamnar du i rätt lag direkt.</p>
+              {TEAMS.map((t) => {
+                const list = players.filter((x) => x.lag === t);
+                if (!list.length) return null;
+                return (
+                  <div key={t} className="mt-3">
+                    <p className="text-xs font-extrabold uppercase tracking-widest text-ink/60">{teamNames[t] ? `${teamNames[t]} · lag ${t}` : `Lag ${t}`}</p>
+                    <div className="mt-1.5 flex flex-wrap gap-2">
+                      {list.map((m) => {
+                        const mine = me === m.namn && team === m.lag;
+                        return (
+                          <button
+                            key={m.id}
+                            onClick={() => iAm(m)}
+                            aria-pressed={mine}
+                            className={`rounded-full px-4 py-2 font-extrabold ${mine ? "bg-gold text-navy shadow-[0_3px_0_#7a1736]" : "bg-navy2 text-cream"}`}
+                          >
+                            {mine ? "✓ " : ""}
+                            {m.namn}
+                            {m.ledare ? " ⚑" : ""}
+                            {m.joker ? " ★" : ""}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </section>
+          )}
           <button onClick={() => go("lottery")} className="mb-4 flex items-center justify-between rounded-3xl border-2 border-gold bg-navy2 px-5 py-4 text-left">
             <span>
               <span className="block font-display text-2xl text-gold">Slumpa lag</span>
@@ -1425,6 +1466,9 @@ function SjoelBoard(p: {
   const [pts, setPts] = useState("");
   const [msg, setMsg] = useState("");
   const board = sjoelRanking(p.sjoelRows);
+  // Lagkamraterna till den som håller i telefonen, så att lagledaren snabbt kan fylla i åt barnen.
+  const myTeam = p.players.find((x) => x.namn === p.me)?.lag;
+  const mates = myTeam ? p.players.filter((x) => x.lag === myTeam) : [];
 
   async function save() {
     const n = name.trim();
@@ -1434,9 +1478,10 @@ function SjoelBoard(p: {
     if (!db) return;
     const known = p.players.find((x) => x.namn.toLowerCase() === n.toLowerCase());
     const { error } = await db.from(T.sjoelen).insert({ namn: known?.namn ?? n.slice(0, 30), lag: known?.lag ?? null, poang: v });
-    setMsg(error ? "Kunde inte spara. Försök igen." : "");
+    if (error) setMsg("Kunde inte spara. Försök igen.");
     if (!error) {
       setPts("");
+      setMsg(`Sparat: ${known?.namn ?? n} ${v} poäng.`);
       if (!p.me) setName("");
     }
     await p.refresh();
@@ -1453,6 +1498,23 @@ function SjoelBoard(p: {
       {!p.compact && (
         <>
           <p className="mt-3 text-sm font-extrabold text-gold">Lägg in ett försök</p>
+          {mates.length > 1 && (
+            <>
+              <p className="mt-1 text-sm text-cream/80">Fyll i åt någon i laget som inte har appen – tryck på namnet.</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {mates.map((m) => (
+                  <button
+                    key={m.id}
+                    onClick={() => setName(m.namn)}
+                    aria-pressed={name === m.namn}
+                    className={`rounded-full px-3.5 py-1.5 text-sm font-extrabold ${name === m.namn ? "bg-gold text-navy" : "bg-white/10 text-cream"}`}
+                  >
+                    {m.namn}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
           <div className="mt-2 flex gap-2">
             <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Namn" aria-label="Namn" list="spelare" maxLength={30} className={`${field} min-w-0 flex-1`} />
             <datalist id="spelare">{p.players.map((x) => <option key={x.id} value={x.namn} />)}</datalist>
@@ -1460,7 +1522,7 @@ function SjoelBoard(p: {
               inputMode="numeric" placeholder="Poäng" aria-label="Poäng" className={`${field} w-20`} />
             <button onClick={save} aria-label="Spara försöket" className="rounded-xl bg-gold px-4 font-display text-xl text-navy active:opacity-80">+</button>
           </div>
-          {msg && <p className="mt-2 text-sm font-bold text-[#f3a9b8]">{msg}</p>}
+          {msg && <p className={`mt-2 text-sm font-bold ${msg.startsWith("Sparat") ? "text-gold" : "text-[#f3a9b8]"}`}>{msg}</p>}
         </>
       )}
       <ol className="mt-3 grid gap-2">
